@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.19] - 2026-06-30
+
+### Fixed
+
+- **`belongs_to_many` (and any `select_raw`) crashed on PostgreSQL** with `TypeError: argument of type 'RawExpression' is not iterable`. `PostgresGrammar` overrode `_compile_columns` solely to support `DISTINCT ON`, but in doing so duplicated the base column loop and dropped its `RawExpression` branch. Raw pivot selects (`BelongsToMany._create_query` emits `select_raw("<related>.*")` and `select_raw("<pivot>.<key> as pivot_<key>")`) therefore fell through to `_wrap_column(RawExpression)`, whose `"." in column` test raised. This broke **every** `belongs_to_many` read on PostgreSQL (not just seeding); the SQLite/MySQL test suite never caught it because those dialects use the base method.
+
+### Changed
+
+- Refactored the SELECT-keyword logic into `Grammar._compile_select_keyword`, overridden by `PostgresGrammar` for `DISTINCT ON`. The column-compilation loop (RawExpression / aliased dict / plain column) now lives in exactly one place (`Grammar._compile_columns`), so dialects can no longer drift out of sync. No SQL output changes for existing queries.
+
+### Notes
+
+- Reported by a downstream PostgreSQL app. Regression coverage added in `tests/unit/test_mysql_postgres_grammar.py` (raw select, the exact `belongs_to_many` pivot shape, and raw select combined with `DISTINCT ON`).
+
 ## [0.3.18] - 2026-06-30
 
 ### Fixed

@@ -31,38 +31,23 @@ class PostgresGrammar(Grammar):
         sql = f"{sql} RETURNING {returning}"
         return sql, bindings
 
-    def _compile_columns(self, query: "QueryBuilder") -> str:
-        """Compile the SELECT columns clause.
+    def _compile_select_keyword(self, query: "QueryBuilder") -> str:
+        """Compile the ``SELECT`` keyword, adding PostgreSQL's ``DISTINCT ON``.
 
-        PostgreSQL supports DISTINCT ON.
+        Only the keyword prefix differs from the base grammar; the column
+        loop (including the ``RawExpression`` branch used by pivot selects such
+        as ``belongs_to_many``) is inherited from :meth:`Grammar._compile_columns`.
 
         Args:
             query: The query builder instance
 
         Returns:
-            SQL columns clause
+            The ``SELECT`` keyword with an optional ``DISTINCT [ON (...)]`` modifier
         """
-        if hasattr(query, "_distinct_on") and query._distinct_on:
+        if getattr(query, "_distinct_on", None):
             distinct_columns = ", ".join(self._wrap_column(col) for col in query._distinct_on)
-            select = f"SELECT DISTINCT ON ({distinct_columns})"
-        elif query._distinct:
-            select = "SELECT DISTINCT"
-        else:
-            select = "SELECT"
-
-        if not query._selects:
-            return f"{select} *"
-
-        columns = []
-        for column in query._selects:
-            if isinstance(column, dict):
-                # Handle aliased columns: {'column': 'alias'}
-                for col, alias in column.items():
-                    columns.append(f"{self._wrap_column(col)} AS {self._wrap_column(alias)}")
-            else:
-                columns.append(self._wrap_column(column))
-
-        return f"{select} {', '.join(columns)}"
+            return f"SELECT DISTINCT ON ({distinct_columns})"
+        return super()._compile_select_keyword(query)
 
     def _compile_update(self, query: "QueryBuilder", values: dict) -> Tuple[str, List[Any]]:
         """Compile an UPDATE query.

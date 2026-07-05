@@ -183,6 +183,39 @@ class TestPostgresGrammar:
         assert '"name"' in sql
         assert '"email"' in sql
 
+    def test_select_raw_expression_compiles(self):
+        # Regression: PostgresGrammar previously overrode _compile_columns and
+        # dropped the RawExpression branch, so select_raw() fell through to
+        # _wrap_column(RawExpression) and raised
+        # "TypeError: argument of type 'RawExpression' is not iterable".
+        sql, _ = pg_qb().from_("users").select_raw("COUNT(*) AS c").to_sql()
+        assert sql == 'SELECT COUNT(*) AS c FROM "users"'
+
+    def test_select_raw_belongs_to_many_pivot_pattern(self):
+        # Regression: exact shape produced by BelongsToMany._create_query. This
+        # broke every belongs_to_many read on PostgreSQL.
+        sql, _ = (
+            pg_qb()
+            .from_("roles")
+            .select_raw("roles.*")
+            .select_raw(
+                "role_user.user_id as pivot_user_id,"
+                " role_user.role_id as pivot_role_id"
+            )
+            .to_sql()
+        )
+        assert sql == (
+            "SELECT roles.*, role_user.user_id as pivot_user_id,"
+            ' role_user.role_id as pivot_role_id FROM "roles"'
+        )
+
+    def test_select_raw_with_distinct_on(self):
+        # RawExpression columns must still compose with DISTINCT ON.
+        qb = pg_qb().from_("users").select_raw("users.*")
+        qb._distinct_on = ["email"]
+        sql, _ = qb.to_sql()
+        assert sql == 'SELECT DISTINCT ON ("email") users.* FROM "users"'
+
     def test_where_clause_compilation(self):
         sql, bindings = pg_qb().from_("users").where("id", 42).to_sql()
         assert '"id"' in sql

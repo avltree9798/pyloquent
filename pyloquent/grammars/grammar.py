@@ -244,10 +244,7 @@ class Grammar(ABC):
         Returns:
             SQL columns clause
         """
-        if query._distinct:
-            select = "SELECT DISTINCT"
-        else:
-            select = "SELECT"
+        select = self._compile_select_keyword(query)
 
         if not query._selects:
             return f"{select} *"
@@ -266,6 +263,23 @@ class Grammar(ABC):
                 columns.append(self._wrap_column(column))
 
         return f"{select} {', '.join(columns)}"
+
+    def _compile_select_keyword(self, query: "QueryBuilder") -> str:
+        """Compile the ``SELECT`` keyword and any distinct modifier.
+
+        Split out from :meth:`_compile_columns` so that dialects which vary
+        only the keyword prefix (e.g. PostgreSQL's ``DISTINCT ON``) can do so
+        without duplicating the column-compilation loop.
+
+        Args:
+            query: The query builder instance
+
+        Returns:
+            The ``SELECT`` keyword, optionally with a ``DISTINCT`` modifier
+        """
+        if query._distinct:
+            return "SELECT DISTINCT"
+        return "SELECT"
 
     def _compile_from(self, query: "QueryBuilder") -> str:
         """Compile the FROM clause.
