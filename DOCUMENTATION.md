@@ -1292,13 +1292,70 @@ pyloquent make:migration create_users_table --model app.models.User
 The generator maps field annotations to columns: `str → string`,
 `int → integer`, `float → float`, `bool → boolean`, `datetime → timestamp`,
 `date → date`, `dict`/`list → json`, `UUID → uuid`, `Decimal → decimal`.
-`Optional[...]` becomes `.nullable()`, literal defaults become `.default(...)`,
-`created_at`/`updated_at` collapse into `table.timestamps()`, and a
-soft-delete model's `deleted_at` becomes `table.soft_deletes()`. The primary
-key honours `__primary_key__`, `__incrementing__` and `__key_type__`. Enum
-defaults (including `str`/`int`-based enums) are rendered as their underlying
-`.value` — e.g. a `status: Status = Status.ACTIVE` field becomes
+`Optional[...]` becomes `.nullable()` while a required (non-optional) field
+emits an explicit `.nullable(False)` (so it is not silently created NULLable);
+literal defaults become `.default(...)`; `created_at`/`updated_at` collapse into
+`table.timestamps()`; and a soft-delete model's `deleted_at` becomes
+`table.soft_deletes()`. A declared maximum string length —
+`Annotated[str, MaxLen(64)]`, `Field(max_length=64)` or
+`StringConstraints(max_length=64)`, including inside `Optional[Annotated[...]]`
+— is honoured as `table.string('col', 64)`. The primary key honours
+`__primary_key__`, `__incrementing__` and `__key_type__`. Enum defaults
+(including `str`/`int`-based enums) are rendered as their underlying `.value` —
+e.g. a `status: Status = Status.ACTIVE` field becomes
 `table.string('status').default('active')`.
+
+#### Declaring Constraints on the Model
+
+Foreign keys, unique constraints and indexes cannot be expressed as Pydantic
+field types, so declare them on the model with `__foreign_keys__`,
+`__uniques__` and `__indexes__`. The `create` generator emits the matching
+`table.foreign(...)` / `table.unique(...)` / `table.index(...)` calls:
+
+```python
+from typing import Optional
+from typing_extensions import Annotated
+from annotated_types import MaxLen
+from pyloquent import Model, ForeignKey, Index, Unique
+
+
+class Device(Model):
+    __table__ = "devices"
+    __primary_key__ = ["tenant_id", "id"]
+    __incrementing__ = False
+
+    __foreign_keys__ = [
+        ForeignKey("tenant_id", references="tenants.id", on_delete="cascade"),
+        # Composite reference uses the "table.(col_a, col_b)" form:
+        ForeignKey(
+            ["tenant_id", "org_unit_id"],
+            references="org_units.(tenant_id, id)",
+            on_delete="cascade",
+        ),
+    ]
+    __uniques__ = [Unique(["tenant_id", "serial"])]
+    __indexes__ = [Index(["tenant_id", "last_seen_at"])]
+
+    tenant_id: int
+    id: int
+    org_unit_id: int
+    serial: Annotated[str, MaxLen(64)]
+    last_seen_at: Optional[str] = None
+```
+
+`ForeignKey(columns, references, on_delete=None, on_update=None, name=None)`
+accepts a single column name or a list; `references` is `"table.column"` or the
+composite `"table.(col_a, col_b)"`. `Index` and `Unique` take
+`(columns, name=None)`. To scaffold several related tables at once,
+`pyloquent.migrations.generator.generate_create_migrations([...])` returns
+`(name, source)` pairs ordered so a table's foreign-key targets are created
+first; it raises `ValueError` if the foreign-key graph contains a cycle (SQLite
+and D1 fold foreign keys into `CREATE TABLE` and cannot add them afterwards, so
+a cycle must be broken by hand).
+
+> These declarations are consumed only by the **create** generator. `migrate:diff`
+> reconciles added and dropped **columns** only — it does not manage foreign key,
+> unique or index changes.
 
 ### Diffing a Model Against the Live Database
 

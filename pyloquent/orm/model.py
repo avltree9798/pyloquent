@@ -40,6 +40,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.relations.morph_to import MorphTo
     from pyloquent.orm.relations.morph_to_many import MorphToMany
     from pyloquent.orm.relations.morphed_by_many import MorphedByMany
+    from pyloquent.schema.declarations import ForeignKey, Index, Unique
 
 T = TypeVar("T", bound="Model")
 
@@ -94,6 +95,13 @@ class Model(BaseModel, metaclass=ModelMeta):
     __per_page__: ClassVar[int] = 15
     __discriminator__: ClassVar[Optional[str]] = None
     __discriminator_value__: ClassVar[Optional[Any]] = None
+
+    # Declarative schema constraints consumed by the migration generator when
+    # building this model's ``create`` migration (see
+    # :mod:`pyloquent.schema.declarations`).
+    __foreign_keys__: ClassVar[List["ForeignKey"]] = []
+    __indexes__: ClassVar[List["Index"]] = []
+    __uniques__: ClassVar[List["Unique"]] = []
 
     # Event dispatcher reference (class-level)
     _dispatcher: ClassVar[Optional[Any]] = None

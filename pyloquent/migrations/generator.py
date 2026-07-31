@@ -17,7 +17,7 @@ import decimal
 import enum
 import typing
 import uuid
-from typing import Any, List, Optional, Set, Tuple, Type
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, Union
 
 try:  # Python 3.10+ PEP 604 unions (``int | None``)
     from types import UnionType
@@ -66,13 +66,58 @@ def _unwrap_optional(annotation: Any) -> Tuple[Any, bool]:
     return annotation, False
 
 
+def _unwrap_annotated(annotation: Any) -> Any:
+    """Return the underlying type of an ``Annotated[...]`` (or the input as-is).
+
+    Pydantic keeps ``Optional[Annotated[str, MaxLen(64)]]`` intact on
+    ``field.annotation`` (the constraint metadata lives on the inner
+    ``Annotated``), so resolving the Blueprint method needs to peel the
+    ``Annotated`` wrapper to reach the concrete type.
+    """
+    metadata = getattr(annotation, "__metadata__", None)
+    if metadata is not None:
+        return annotation.__origin__
+    return annotation
+
+
 def _resolve_method(annotation: Any) -> str:
     """Resolve the Blueprint method name for a (possibly generic) annotation."""
     inner, _ = _unwrap_optional(annotation)
+    inner = _unwrap_annotated(inner)
     origin = typing.get_origin(inner)
     if origin in (list, dict, set, tuple) or inner in (list, dict, set, tuple):
         return "json"
     return _TYPE_METHODS.get(inner, "string")
+
+
+def _iter_field_metadata(field: Any) -> Iterator[Any]:
+    """Yield constraint-metadata objects attached to a Pydantic field.
+
+    Covers both shapes Pydantic v2 produces:
+
+    * non-optional annotated fields (``Annotated[str, MaxLen(64)]`` or
+      ``Field(max_length=64)``) expose their metadata on ``field.metadata``;
+    * ``Optional[Annotated[str, MaxLen(64)]]`` keeps the metadata nested inside
+      ``field.annotation`` (``field.metadata`` is empty).
+    """
+    for meta in getattr(field, "metadata", None) or ():
+        yield meta
+    inner, _ = _unwrap_optional(getattr(field, "annotation", None))
+    for meta in getattr(inner, "__metadata__", None) or ():
+        yield meta
+
+
+def _extract_max_length(field: Any) -> Optional[int]:
+    """Extract a declared maximum string length from a field, if any.
+
+    Both ``annotated_types.MaxLen`` and Pydantic's ``StringConstraints`` expose
+    the limit as a ``max_length`` attribute.
+    """
+    for meta in _iter_field_metadata(field):
+        max_length = getattr(meta, "max_length", None)
+        if isinstance(max_length, int) and max_length > 0:
+            return max_length
+    return None
 
 
 def _render_default(value: Any) -> Optional[str]:
@@ -106,17 +151,49 @@ def _field_default(field: Any) -> Any:
     return getattr(field, "default", PydanticUndefined)
 
 
-def _column_line(name: str, method: str, *, nullable: bool, default: Any, primary: bool) -> str:
-    """Build a single ``table.<method>("name")...`` chained call string."""
-    line = f'table.{method}("{name}")'
+def _column_line(
+    name: str,
+    method: str,
+    *,
+    nullable: bool,
+    default: Any,
+    primary: bool,
+    length: Optional[int] = None,
+) -> str:
+    """Build a single ``table.<method>("name")...`` chained call string.
+
+    Nullability is always emitted explicitly (``.nullable()`` /
+    ``.nullable(False)``) for non-primary columns: :class:`Column` defaults to
+    nullable, so a required field would silently become NULLable if the
+    modifier were omitted. Primary-key columns are implicitly ``NOT NULL`` and
+    carry no nullability modifier.
+    """
+    if length is not None:
+        line = f'table.{method}("{name}", {length})'
+    else:
+        line = f'table.{method}("{name}")'
     if primary:
         line += ".primary()"
-    if nullable:
+    elif nullable:
         line += ".nullable()"
+    else:
+        line += ".nullable(False)"
     rendered = _render_default(default)
     if rendered is not None:
         line += f".default({rendered})"
     return line
+
+
+def _render_columns(columns: Union[str, List[str]]) -> str:
+    """Render column name(s) as a single quoted name or a bracketed list.
+
+    A single column renders as ``"name"`` (matching the fluent single-column
+    Blueprint calls); multiple columns render as ``["a", "b"]``.
+    """
+    cols = [columns] if isinstance(columns, str) else list(columns)
+    if len(cols) == 1:
+        return f'"{cols[0]}"'
+    return "[" + ", ".join(f'"{c}"' for c in cols) + "]"
 
 
 def get_table_name(model: Type[Any]) -> str:
@@ -173,8 +250,16 @@ def generate_create_lines(model: Type[Any]) -> List[str]:
         default = _field_default(field)
         nullable = optional or (not required and default is None)
         default_for_render = default if (not required and default is not None) else PydanticUndefined
+        length = _extract_max_length(field) if method == "string" else None
         lines.append(
-            _column_line(name, method, nullable=nullable, default=default_for_render, primary=False)
+            _column_line(
+                name,
+                method,
+                nullable=nullable,
+                default=default_for_render,
+                primary=False,
+                length=length,
+            )
         )
 
     # Composite primary key constraint.
@@ -186,6 +271,42 @@ def generate_create_lines(model: Type[Any]) -> List[str]:
         lines.append("table.timestamps()")
     if soft_deletes_present:
         lines.append("table.soft_deletes()")
+
+    lines.extend(_constraint_lines(model))
+
+    return lines
+
+
+def _constraint_lines(model: Type[Any]) -> List[str]:
+    """Emit Blueprint calls for a model's declared constraints.
+
+    Reads the optional ``__foreign_keys__``, ``__uniques__`` and ``__indexes__``
+    declarations (see :mod:`pyloquent.schema.declarations`) and renders the
+    matching ``table.foreign(...)`` / ``table.unique(...)`` / ``table.index(...)``
+    calls. The order among the returned lines is cosmetic — the grammar collects
+    columns, indexes and foreign keys into separate buckets regardless of the
+    order in which the Blueprint methods are called.
+    """
+    lines: List[str] = []
+
+    for fk in getattr(model, "__foreign_keys__", None) or ():
+        name_arg = f", name={fk.name!r}" if fk.name else ""
+        line = f"table.foreign({_render_columns(fk.columns)}{name_arg})"
+        line += f".references({_render_columns(fk.referenced_columns)})"
+        line += f'.on("{fk.referenced_table}")'
+        if fk.on_delete:
+            line += f'.on_delete("{fk.on_delete}")'
+        if fk.on_update:
+            line += f'.on_update("{fk.on_update}")'
+        lines.append(line)
+
+    for unique in getattr(model, "__uniques__", None) or ():
+        name_arg = f", name={unique.name!r}" if unique.name else ""
+        lines.append(f"table.unique({_render_columns(unique.columns)}{name_arg})")
+
+    for index in getattr(model, "__indexes__", None) or ():
+        name_arg = f", name={index.name!r}" if index.name else ""
+        lines.append(f"table.index({_render_columns(index.columns)}{name_arg})")
 
     return lines
 
@@ -235,6 +356,91 @@ class {class_name}(Migration):
 '''
 
 
+def _model_dependencies(model: Type[Any]) -> Set[str]:
+    """Return the tables a model's declared foreign keys reference.
+
+    Self-references (a foreign key targeting the model's own table) are
+    excluded — they impose no ordering constraint.
+    """
+    table = get_table_name(model)
+    deps: Set[str] = set()
+    for fk in getattr(model, "__foreign_keys__", None) or ():
+        referenced = fk.referenced_table
+        if referenced and referenced != table:
+            deps.add(referenced)
+    return deps
+
+
+def topological_sort_models(models: List[Type[Any]]) -> List[Type[Any]]:
+    """Order models so each table's foreign-key targets are created first.
+
+    Only dependencies *within* ``models`` affect the ordering — foreign keys
+    referencing tables not present in the list are ignored, as are
+    self-references. Ties preserve the input order (stable sort).
+
+    Args:
+        models: The models to order.
+
+    Returns:
+        The models in dependency-first order.
+
+    Raises:
+        ValueError: If the foreign-key graph contains a cycle. SQLite/D1 fold
+            foreign keys into ``CREATE TABLE`` (no ``ALTER TABLE ... ADD
+            CONSTRAINT``), so a cycle cannot be resolved automatically and must
+            be broken by hand.
+    """
+    table_to_model: Dict[str, Type[Any]] = {get_table_name(m): m for m in models}
+    known = set(table_to_model)
+    deps: Dict[str, Set[str]] = {
+        table: {d for d in _model_dependencies(model) if d in known}
+        for table, model in ((get_table_name(m), m) for m in models)
+    }
+
+    ordered: List[Type[Any]] = []
+    resolved: Set[str] = set()
+    remaining = [get_table_name(m) for m in models]
+
+    while remaining:
+        progressed = [table for table in remaining if deps[table] <= resolved]
+        if not progressed:
+            cycle = ", ".join(sorted(remaining))
+            raise ValueError(
+                "Cannot order tables for migration generation due to a foreign "
+                f"key cycle involving: {cycle}. SQLite/D1 cannot add constraints "
+                "after table creation, so the cycle must be broken manually."
+            )
+        for table in progressed:
+            ordered.append(table_to_model[table])
+            resolved.add(table)
+        remaining = [table for table in remaining if table not in resolved]
+
+    return ordered
+
+
+def generate_create_migrations(models: List[Type[Any]]) -> List[Tuple[str, str]]:
+    """Generate create-table migrations for several models in dependency order.
+
+    Models are ordered with :func:`topological_sort_models` so that a table's
+    foreign-key targets are created before the table itself.
+
+    Args:
+        models: The models to generate migrations for.
+
+    Returns:
+        A list of ``(migration_name, source)`` tuples in creation order.
+
+    Raises:
+        ValueError: If the foreign-key graph contains a cycle.
+    """
+    migrations: List[Tuple[str, str]] = []
+    for model in topological_sort_models(models):
+        table = get_table_name(model)
+        name = f"create_{table}_table"
+        migrations.append((name, generate_create_migration(model, name)))
+    return migrations
+
+
 def diff_columns(model: Type[Any], existing_columns: List[str]) -> Tuple[List[str], List[str]]:
     """Compute the column add/drop diff between a model and a live table.
 
@@ -264,7 +470,10 @@ def generate_add_line(model: Type[Any], name: str) -> str:
     default = _field_default(field)
     nullable = optional or (not required and default is None)
     default_for_render = default if (not required and default is not None) else PydanticUndefined
-    return _column_line(name, method, nullable=nullable, default=default_for_render, primary=False)
+    length = _extract_max_length(field) if method == "string" else None
+    return _column_line(
+        name, method, nullable=nullable, default=default_for_render, primary=False, length=length
+    )
 
 
 def generate_diff_migration(

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-07-31
+
+This release improves the fidelity of model-based migration generation
+(`make:migration --model`) and adds a declarative surface for the schema
+constraints that Pydantic field types cannot express.
+
+### Added
+
+- **Declarative schema constraints on models.** New `pyloquent.schema.declarations` types — `ForeignKey`, `Index`, `Unique` (re-exported from `pyloquent` and `pyloquent.schema`) — can be listed on a model via `__foreign_keys__`, `__indexes__` and `__uniques__`. The create-migration generator emits the matching `table.foreign(...).references(...).on(...)`, `table.unique(...)` and `table.index(...)` calls. `ForeignKey(columns, references, on_delete=None, on_update=None, name=None)` supports single and composite keys; `references` accepts `"table.column"` and the composite `"table.(col_a, col_b)"` form. Foreign keys are **not** derived from relationship methods — they are declared explicitly.
+- **`generate_create_migrations([...])`** generates create migrations for several models at once, topologically sorting tables so each table's foreign-key targets are created first. It raises `ValueError` on a foreign-key cycle (SQLite/D1 fold foreign keys into `CREATE TABLE` and cannot add them afterwards, so a cycle cannot be resolved automatically). Self-references and references to tables outside the set impose no ordering. `topological_sort_models([...])` is exposed for the ordering alone.
+- Verified end-to-end against a real in-memory SQLite database (`tests/unit/test_migration_generator.py`): generated DDL enforces `NOT NULL`, the declared `VARCHAR(n)` type, a composite primary key (rejecting duplicates while allowing the same id under a different tenant), a composite foreign key (rejecting dangling references), and `ON DELETE CASCADE` — enforcement, not just text. Cross-dialect SQL shape is asserted for SQLite (inline FK), MySQL and PostgreSQL (`ALTER TABLE ... ADD CONSTRAINT`).
+
+### Fixed
+
+- **Required fields were generated as NULLable columns.** The generator computed non-nullability correctly but discarded it: `_column_line` only appended `.nullable()` (never its negation), and `Column.nullable` defaults to `True`, so a required field such as `name: str` produced `table.string("name")` — a NULLable column. Required (non-optional) fields now emit an explicit `table.string("name").nullable(False)`. Primary-key columns remain implicitly `NOT NULL` and carry no modifier.
+- **Declared string lengths were ignored.** The generator read `field.annotation` but never `field.metadata`, so `Annotated[str, MaxLen(64)]`, `Field(max_length=64)` and `StringConstraints(max_length=64)` all generated `table.string("col")` (defaulting to `VARCHAR(255)`). The declared maximum is now honoured as `table.string("col", 64)`, including when nested inside `Optional[Annotated[...]]` (where Pydantic keeps the metadata on the annotation rather than on `field.metadata`).
+- **`Optional[Annotated[T, ...]]` mis-resolved its column type.** Method resolution did not unwrap `Annotated`, so e.g. `Optional[Annotated[int, Gt(0)]]` fell back to `string` instead of `integer`. `Annotated` is now unwrapped before mapping the Python type to a Blueprint method.
+
+### Changed
+
+- **Generated `create` migration output changed for existing models** (regenerate to pick up the improvements): required columns now include `.nullable(False)`, and length-constrained string columns now include their declared length (e.g. `VARCHAR(64)` instead of `VARCHAR(255)`). Previously generated migration files are unaffected until regenerated.
+
+### Notes
+
+- The declarative constraints are consumed by the **create** generator only. `migrate:diff` continues to reconcile added/dropped **columns** only and does not manage foreign key, unique or index changes.
+
 ## [0.4.1] - 2026-07-31
 
 ### Fixed

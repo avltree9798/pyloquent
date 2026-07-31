@@ -63,9 +63,9 @@ async def test_make_migration_from_model(model_project):
     compile(content, str(files[0]), "exec")
     assert 'schema.create("articles"' in content
     assert "table.id()" in content
-    assert 'table.string("title")' in content
+    assert 'table.string("title").nullable(False)' in content
     assert 'table.string("body").nullable()' in content
-    assert 'table.integer("views").default(0)' in content
+    assert 'table.integer("views").nullable(False).default(0)' in content
 
 
 @pytest.mark.asyncio
@@ -98,6 +98,6 @@ async def test_migrate_diff_from_model(model_project):
     compile(content, str(files[0]), "exec")
     # body + views are on the model but missing from the table -> added.
     assert 'table.string("body").nullable()' in content
-    assert 'table.integer("views").default(0)' in content
+    assert 'table.integer("views").nullable(False).default(0)' in content
     # legacy is in the DB but not on the model -> dropped.
     assert 'table.drop_column("legacy")' in content

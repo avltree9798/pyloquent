@@ -32,7 +32,7 @@ from pyloquent.orm.relations import (
 from pyloquent.orm.type_decorator import CommaSeparatedType, JSONType, TypeDecorator, register_type
 from pyloquent.query import QueryBuilder
 from pyloquent.query.expression import WindowFrame
-from pyloquent.schema import Blueprint, SchemaBuilder
+from pyloquent.schema import Blueprint, ForeignKey, Index, SchemaBuilder, Unique
 from pyloquent.sync import SyncConnectionManager, SyncQueryProxy, run_sync
 from pyloquent.traits import SoftDeletes
 
@@ -52,11 +52,13 @@ __all__ = [
     "EventDispatcher",
     "Factory",
     "FileStore",
+    "ForeignKey",
     "HasMany",
     "HasManyThrough",
     "HasOne",
     "HasOneThrough",
     "IdentityMap",
+    "Index",
     "JSONType",
     "MemoryStore",
     "Migration",
@@ -80,6 +82,7 @@ __all__ = [
     "SyncConnectionManager",
     "SyncQueryProxy",
     "TypeDecorator",
+    "Unique",
     "WindowFrame",
     "hybrid_property",
     "observes",

@@ -175,6 +175,9 @@ class User(Model):
 | `__per_page__` | `15` | Default page size for pagination. |
 | `__discriminator__` | `None` | STI discriminator column ([§10.1](#101-single-table-inheritance-sti)). |
 | `__discriminator_value__` | `None` | STI value for this subclass. |
+| `__foreign_keys__` | `[]` | Declared FKs the migration generator emits ([§11.6](#116-model-based-generation)). |
+| `__indexes__` | `[]` | Declared (non-unique) indexes for the migration generator. |
+| `__uniques__` | `[]` | Declared unique constraints for the migration generator. |
 
 SoftDeletes adds `__soft_deletes__=True` and `__deleted_at_column__='deleted_at'` ([§9](#9-soft-deletes)).
 
@@ -1011,6 +1014,51 @@ triggers, extensions, materialised views).
 > **SQLite caveat:** `ADD COLUMN`, `RENAME COLUMN` (≥3.25), `DROP COLUMN` (≥3.35) work;
 > dropping a PK/FK, renaming an index, or `.change()` raise `NotImplementedError` — recreate
 > the table (create new → copy → drop old → rename).
+
+### 11.7 Model-based generation
+
+`pyloquent make:migration <name> --model pkg.mod:Model` generates a `create` migration from a
+model's fields (`pyloquent.migrations.generator.generate_create_migration`). Field annotations
+map to columns: `str → string`, `int → integer`, `Optional[...] → .nullable()`, literal
+defaults → `.default(...)`, enum defaults → their `.value`. Required (non-optional) fields emit
+an explicit `.nullable(False)`. A declared maximum string length —
+`Annotated[str, MaxLen(64)]`, `Field(max_length=64)`, or `StringConstraints(max_length=64)`,
+including inside `Optional[Annotated[...]]` — becomes `table.string(col, 64)`.
+
+Constraints Pydantic cannot express in field types are declared on the model and emitted into
+the generated `create` migration:
+
+```python
+from pyloquent import Model, ForeignKey, Index, Unique
+
+class Device(Model):
+    __table__ = 'devices'
+    __primary_key__ = ['tenant_id', 'id']
+    __incrementing__ = False
+
+    __foreign_keys__ = [
+        ForeignKey('tenant_id', references='tenants.id', on_delete='cascade'),
+        # Composite reference: 'table.(col_a, col_b)'
+        ForeignKey(['tenant_id', 'org_unit_id'],
+                   references='org_units.(tenant_id, id)', on_delete='cascade'),
+    ]
+    __uniques__ = [Unique(['tenant_id', 'serial'])]
+    __indexes__ = [Index(['tenant_id', 'last_seen_at'])]
+
+    tenant_id: int
+    id: int
+    org_unit_id: int
+    serial: Annotated[str, MaxLen(64)]
+```
+
+`ForeignKey(columns, references, on_delete=None, on_update=None, name=None)` — `references` is
+`'table.column'` or `'table.(col_a, col_b)'`. `Index`/`Unique` take `(columns, name=None)`.
+Generate several models at once with `generate_create_migrations([...])`, which
+topologically sorts tables so FK targets are created first and raises `ValueError` on a cycle
+(SQLite/D1 fold FKs into `CREATE TABLE`, so cycles must be broken by hand).
+
+> These declarations are honoured only by the **create** generator. `migrate:diff` reconciles
+> added/dropped **columns** only — it does not manage constraint changes.
 
 ---
 
