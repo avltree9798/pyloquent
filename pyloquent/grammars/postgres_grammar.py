@@ -1,18 +1,20 @@
 """PostgreSQL grammar implementation."""
 
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pyloquent.grammars.grammar import Grammar
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.query.builder import QueryBuilder
+    from pyloquent.schema.blueprint import Blueprint
+    from pyloquent.schema.column import Column
 
 
 class PostgresGrammar(Grammar):
     """Grammar for PostgreSQL database."""
 
     def compile_insert_get_id(
-        self, query: "QueryBuilder", values: dict, sequence: str = "id"
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any], sequence: str = "id"
     ) -> Tuple[str, List[Any]]:
         """Compile an INSERT query that returns the inserted ID.
 
@@ -31,7 +33,7 @@ class PostgresGrammar(Grammar):
         sql = f"{sql} RETURNING {returning}"
         return sql, bindings
 
-    def _compile_select_keyword(self, query: "QueryBuilder") -> str:
+    def _compile_select_keyword(self, query: "QueryBuilder[Any]") -> str:
         """Compile the ``SELECT`` keyword, adding PostgreSQL's ``DISTINCT ON``.
 
         Only the keyword prefix differs from the base grammar; the column
@@ -44,12 +46,15 @@ class PostgresGrammar(Grammar):
         Returns:
             The ``SELECT`` keyword with an optional ``DISTINCT [ON (...)]`` modifier
         """
-        if getattr(query, "_distinct_on", None):
-            distinct_columns = ", ".join(self._wrap_column(col) for col in query._distinct_on)
+        distinct_on = getattr(query, "_distinct_on", None)
+        if distinct_on:
+            distinct_columns = ", ".join(self._wrap_column(col) for col in distinct_on)
             return f"SELECT DISTINCT ON ({distinct_columns})"
         return super()._compile_select_keyword(query)
 
-    def _compile_update(self, query: "QueryBuilder", values: dict) -> Tuple[str, List[Any]]:
+    def _compile_update(
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any]
+    ) -> Tuple[str, List[Any]]:
         """Compile an UPDATE query.
 
         Args:
@@ -247,7 +252,7 @@ class PostgresGrammar(Grammar):
             return "TRUE" if value else "FALSE"
         return super()._compile_default_value(value)
 
-    def _compile_post_create_statements(self, blueprint) -> List[str]:  # noqa: ANN001
+    def _compile_post_create_statements(self, blueprint: "Blueprint") -> List[str]:
         """PostgreSQL stores a table comment via a separate statement.
 
         Unlike MySQL's inline ``COMMENT=`` table option, PostgreSQL uses
@@ -267,7 +272,7 @@ class PostgresGrammar(Grammar):
             ]
         return []
 
-    def _compile_unsigned(self, column) -> str:  # noqa: ANN001
+    def _compile_unsigned(self, column: "Column") -> str:
         """PostgreSQL has no unsigned integer types.
 
         The base grammar emits ``UNSIGNED`` (valid on MySQL, tolerated by
@@ -277,7 +282,7 @@ class PostgresGrammar(Grammar):
         """
         return ""
 
-    def _compile_column_type(self, column) -> str:  # noqa: ANN001
+    def _compile_column_type(self, column: "Column") -> str:
         """Map MySQL-flavoured Blueprint types to PostgreSQL equivalents.
 
         The base type map is MySQL-oriented, and several of its type names are
@@ -336,7 +341,7 @@ class PostgresGrammar(Grammar):
     # Schema Alteration
     # ========================================================================
 
-    def _compile_change_column(self, column_table: str, column) -> List[str]:  # noqa: ANN001
+    def _compile_change_column(self, column_table: str, column: "Column") -> List[str]:
         """PostgreSQL modifies columns with separate ALTER COLUMN clauses.
 
         Emits one statement each for the type change, the nullability change,
@@ -366,10 +371,11 @@ class PostgresGrammar(Grammar):
         else:
             statements.append(f"ALTER TABLE {wrapped} ALTER COLUMN {name} SET NOT NULL")
 
-        if column.default is not None and not callable(column.default):
+        default: Any = column.default
+        if default is not None and not callable(default):
             statements.append(
                 f"ALTER TABLE {wrapped} ALTER COLUMN {name} "
-                f"SET DEFAULT {self._compile_default_value(column.default)}"
+                f"SET DEFAULT {self._compile_default_value(default)}"
             )
 
         if is_enum:
@@ -382,7 +388,7 @@ class PostgresGrammar(Grammar):
 
         return statements
 
-    def _compile_auto_increment_column(self, column) -> str:  # noqa: ANN001
+    def _compile_auto_increment_column(self, column: "Column") -> str:
         """PostgreSQL has no `AUTOINCREMENT` keyword — it uses the SERIAL
         family of pseudo-types which create the underlying sequence + DEFAULT
         + NOT NULL constraint in one go.

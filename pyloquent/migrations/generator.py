@@ -17,10 +17,10 @@ import decimal
 import enum
 import typing
 import uuid
-from typing import Any, List, Optional, Tuple, Type
+from typing import Any, List, Optional, Set, Tuple, Type
 
 try:  # Python 3.10+ PEP 604 unions (``int | None``)
-    from types import UnionType  # type: ignore
+    from types import UnionType
 except ImportError:  # pragma: no cover - <3.10 fallback
     UnionType = None  # type: ignore
 
@@ -119,12 +119,12 @@ def _column_line(name: str, method: str, *, nullable: bool, default: Any, primar
     return line
 
 
-def get_table_name(model: Type) -> str:
+def get_table_name(model: Type[Any]) -> str:
     """Resolve a model's table name (explicit ``__table__`` or pluralised name)."""
-    return model.__table__ or model._get_default_table_name()
+    return str(model.__table__ or model._get_default_table_name())
 
 
-def generate_create_lines(model: Type) -> List[str]:
+def generate_create_lines(model: Type[Any]) -> List[str]:
     """Produce the list of ``table.*`` Blueprint calls for a model.
 
     Args:
@@ -141,7 +141,7 @@ def generate_create_lines(model: Type) -> List[str]:
     has_soft_deletes = bool(getattr(model, "__soft_deletes__", False))
 
     pk_names = pk if isinstance(pk, list) else [pk]
-    skip = set()
+    skip: Set[str] = set()
 
     # Timestamp / soft-delete columns are emitted via dedicated helpers.
     timestamps_present = has_timestamps and all(c in fields for c in _TIMESTAMP_COLUMNS)
@@ -198,7 +198,7 @@ def _to_class_name(name: str) -> str:
     return "".join(part.capitalize() for part in parts if part)
 
 
-def generate_create_migration(model: Type, name: Optional[str] = None) -> str:
+def generate_create_migration(model: Type[Any], name: Optional[str] = None) -> str:
     """Generate the full source of a create-table migration for a model.
 
     Args:
@@ -235,7 +235,7 @@ class {class_name}(Migration):
 '''
 
 
-def diff_columns(model: Type, existing_columns: List[str]) -> Tuple[List[str], List[str]]:
+def diff_columns(model: Type[Any], existing_columns: List[str]) -> Tuple[List[str], List[str]]:
     """Compute the column add/drop diff between a model and a live table.
 
     Args:
@@ -254,7 +254,7 @@ def diff_columns(model: Type, existing_columns: List[str]) -> Tuple[List[str], L
     return to_add, to_drop
 
 
-def generate_add_line(model: Type, name: str) -> str:
+def generate_add_line(model: Type[Any], name: str) -> str:
     """Build the Blueprint add-column line for a single model field."""
     field = model.model_fields[name]
     annotation = field.annotation
@@ -268,7 +268,7 @@ def generate_add_line(model: Type, name: str) -> str:
 
 
 def generate_diff_migration(
-    model: Type,
+    model: Type[Any],
     existing_columns: List[str],
     name: Optional[str] = None,
 ) -> str:

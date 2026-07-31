@@ -1,12 +1,13 @@
 """Cache store implementations."""
 
 import hashlib
+import importlib
 import json
 import pickle
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 
 class CacheStore(ABC):
@@ -68,7 +69,7 @@ class CacheStore(ABC):
 class MemoryStore(CacheStore):
     """In-memory cache store."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the memory store."""
         self._storage: Dict[str, Dict[str, Any]] = {}
 
@@ -254,7 +255,7 @@ class RedisStore(CacheStore):
         """Get or create Redis connection."""
         if self._redis is None:
             try:
-                import redis.asyncio as aioredis
+                aioredis = importlib.import_module("redis.asyncio")
 
                 self._redis = aioredis.Redis(
                     host=self._host,
@@ -314,7 +315,7 @@ class RedisStore(CacheStore):
         prefixed_key = self._make_key(key)
 
         result = await redis.delete(prefixed_key)
-        return result > 0
+        return bool(result > 0)
 
     async def flush(self) -> None:
         """Clear all items from the cache."""
@@ -337,13 +338,13 @@ class RedisStore(CacheStore):
         prefixed_key = self._make_key(key)
 
         result = await redis.exists(prefixed_key)
-        return result > 0
+        return bool(result > 0)
 
 
 class TaggedCache(CacheStore):
     """Cache store with tagging support."""
 
-    def __init__(self, store: CacheStore, tags: list):
+    def __init__(self, store: CacheStore, tags: List[str]) -> None:
         """Initialize tagged cache.
 
         Args:

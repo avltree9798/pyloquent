@@ -1,6 +1,6 @@
 """Morph-Many relationship implementation (polymorphic one-to-many)."""
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type, cast
 
 from pyloquent.orm.collection import Collection
 from pyloquent.orm.relations.relation import Relation, T
@@ -62,10 +62,11 @@ class MorphMany(Relation[T]):
         self.name = name
         self.type_column = type_column or f"{name}_type"
         self.id_column = id_column or f"{name}_id"
-        self.local_key = local_key or parent.__primary_key__
+        self.local_key = local_key or parent._get_key_name()
 
     def add_constraints(self) -> None:
         """Add constraints for the polymorphic relationship."""
+        assert self._query is not None  # set by the ``query`` property before this call
         parent_type = self.parent.__class__.__name__
         parent_id = getattr(self.parent, self.local_key)
 
@@ -94,7 +95,7 @@ class MorphMany(Relation[T]):
         attributes[self.id_column] = getattr(self.parent, self.local_key)
 
         # Create the model
-        return await self.related.create(attributes)
+        return cast(T, await self.related.create(attributes))
 
     async def save(self, model: T) -> T:
         """Save an existing model with polymorphic fields set.
@@ -149,7 +150,7 @@ class MorphMany(Relation[T]):
         Returns:
             Coroutine that resolves to model or None
         """
-        return self.query.where(self.related.__primary_key__, id).first()
+        return self.query.where(self.related._get_key_name(), id).first()
 
     def find_many(self, ids: List[Any]) -> Any:
         """Find multiple related models by ID.
@@ -160,7 +161,7 @@ class MorphMany(Relation[T]):
         Returns:
             Coroutine that resolves to Collection
         """
-        return self.query.where_in(self.related.__primary_key__, ids).get()
+        return self.query.where_in(self.related._get_key_name(), ids).get()
 
     async def delete(self) -> int:
         """Delete all related models.

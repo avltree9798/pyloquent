@@ -1,7 +1,7 @@
 """Base relation class."""
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Generic, Optional, Type, TypeVar
+from typing import TYPE_CHECKING, Any, AsyncIterator, Generic, Optional, Type, TypeVar
 
 from pyloquent.query.builder import QueryBuilder, _UNSET
 
@@ -138,7 +138,7 @@ class Relation(ABC, Generic[T]):
         """
         return self.query.limit(value)
 
-    async def chunk(self, count: int):
+    async def chunk(self, count: int) -> AsyncIterator[Any]:
         """Chunk the relation results.
 
         Args:

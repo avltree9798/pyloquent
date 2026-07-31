@@ -40,8 +40,8 @@ class MorphedByMany(Relation[T]):
         self.table = table or f"{name}s"
         self.foreign_pivot_key = foreign_pivot_key or parent._get_foreign_key()
         self.related_pivot_key = related_pivot_key or self.morph_id
-        self.parent_key = parent_key or parent.__primary_key__
-        self.related_key = related_key or related.__primary_key__
+        self.parent_key = parent_key or parent._get_key_name()
+        self.related_key = related_key or related._get_key_name()
 
     def add_constraints(self) -> None:
         pass
@@ -94,12 +94,14 @@ class MorphedByMany(Relation[T]):
             query = query.where_in(self.morph_id, ids)
         return await query.delete()
 
-    def _new_pivot_query(self) -> "QueryBuilder":
+    def _new_pivot_query(self) -> "QueryBuilder[Any]":
         from pyloquent.query.builder import QueryBuilder
         morph_class = self.related.__name__
         parent_value = getattr(self.parent, self.parent_key)
         parent_query = self.parent._new_query()
-        q = QueryBuilder(parent_query.grammar, connection=parent_query.connection)
+        q: "QueryBuilder[Any]" = QueryBuilder(
+            parent_query.grammar, connection=parent_query.connection
+        )
         q = q.from_(self.table)
         q = q.where(self.foreign_pivot_key, parent_value)
         q = q.where(self.morph_type, morph_class)

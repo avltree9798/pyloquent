@@ -1,11 +1,12 @@
 """Blueprint for defining database tables."""
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type, Union
 
 from pyloquent.schema.column import Column, ForeignKey, Index
 
 if TYPE_CHECKING:
     from pyloquent.grammars.grammar import Grammar
+    from pyloquent.orm.model import Model
 
 
 class Blueprint:
@@ -90,69 +91,69 @@ class Blueprint:
 
     def increments(self, column: str) -> Column:
         """Create auto-incrementing UNSIGNED INTEGER primary key."""
-        column = Column(
+        col = Column(
             name=column,
             type="integer",
             unsigned=True,
             auto_increment=True,
             primary=True,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def big_increments(self, column: str) -> Column:
         """Create auto-incrementing UNSIGNED BIGINT primary key."""
-        column = Column(
+        col = Column(
             name=column,
             type="big_integer",
             unsigned=True,
             auto_increment=True,
             primary=True,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def medium_increments(self, column: str) -> Column:
         """Create auto-incrementing UNSIGNED MEDIUMINT primary key."""
-        column = Column(
+        col = Column(
             name=column,
             type="medium_integer",
             unsigned=True,
             auto_increment=True,
             primary=True,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def small_increments(self, column: str) -> Column:
         """Create auto-incrementing UNSIGNED SMALLINT primary key."""
-        column = Column(
+        col = Column(
             name=column,
             type="small_integer",
             unsigned=True,
             auto_increment=True,
             primary=True,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def tiny_increments(self, column: str) -> Column:
         """Create auto-incrementing UNSIGNED TINYINT primary key."""
-        column = Column(
+        col = Column(
             name=column,
             type="tiny_integer",
             unsigned=True,
             auto_increment=True,
             primary=True,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def foreign_id(self, column: str) -> Column:
         """Create UNSIGNED BIGINT column for foreign key."""
         return self.unsigned_big_integer(column)
 
-    def foreign_id_for(self, model: type, column: Optional[str] = None) -> Column:
+    def foreign_id_for(self, model: "Type[Model]", column: Optional[str] = None) -> Column:
         """Create foreign key column for a model.
 
         Args:
@@ -177,27 +178,27 @@ class Blueprint:
 
     def integer(self, column: str, auto_increment: bool = False, unsigned: bool = False) -> Column:
         """Create INTEGER column."""
-        column = Column(
+        col = Column(
             name=column,
             type="integer",
             auto_increment=auto_increment,
             unsigned=unsigned,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def big_integer(
         self, column: str, auto_increment: bool = False, unsigned: bool = False
     ) -> Column:
         """Create BIGINT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="big_integer",
             auto_increment=auto_increment,
             unsigned=unsigned,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def unsigned_big_integer(self, column: str) -> Column:
         """Create UNSIGNED BIGINT column."""
@@ -207,70 +208,70 @@ class Blueprint:
         self, column: str, auto_increment: bool = False, unsigned: bool = False
     ) -> Column:
         """Create MEDIUMINT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="medium_integer",
             auto_increment=auto_increment,
             unsigned=unsigned,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def small_integer(
         self, column: str, auto_increment: bool = False, unsigned: bool = False
     ) -> Column:
         """Create SMALLINT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="small_integer",
             auto_increment=auto_increment,
             unsigned=unsigned,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def tiny_integer(
         self, column: str, auto_increment: bool = False, unsigned: bool = False
     ) -> Column:
         """Create TINYINT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="tiny_integer",
             auto_increment=auto_increment,
             unsigned=unsigned,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def float_(self, column: str, precision: int = 53) -> Column:
         """Create FLOAT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="float",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def double(self, column: str) -> Column:
         """Create DOUBLE column."""
-        column = Column(
+        col = Column(
             name=column,
             type="double",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def decimal(self, column: str, total: int = 8, places: int = 2) -> Column:
         """Create DECIMAL column."""
-        column = Column(
+        col = Column(
             name=column,
             type="decimal",
             precision=total,
             scale=places,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def unsigned_integer(self, column: str) -> Column:
         """Create UNSIGNED INTEGER column."""
@@ -294,50 +295,50 @@ class Blueprint:
 
     def char(self, column: str, length: int = 255) -> Column:
         """Create CHAR column."""
-        column = Column(
+        col = Column(
             name=column,
             type="char",
             length=length,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def string(self, column: str, length: int = 255) -> Column:
         """Create VARCHAR column."""
-        column = Column(
+        col = Column(
             name=column,
             type="string",
             length=length,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def text(self, column: str) -> Column:
         """Create TEXT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="text",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def medium_text(self, column: str) -> Column:
         """Create MEDIUMTEXT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="medium_text",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def long_text(self, column: str) -> Column:
         """Create LONGTEXT column."""
-        column = Column(
+        col = Column(
             name=column,
             type="long_text",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     # ========================================================================
     # Binary Types
@@ -345,13 +346,13 @@ class Blueprint:
 
     def binary(self, column: str, length: Optional[int] = None) -> Column:
         """Create BINARY/VARBINARY column."""
-        column = Column(
+        col = Column(
             name=column,
             type="binary",
             length=length,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     # ========================================================================
     # JSON Types
@@ -359,21 +360,21 @@ class Blueprint:
 
     def json(self, column: str) -> Column:
         """Create JSON column."""
-        column = Column(
+        col = Column(
             name=column,
             type="json",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def jsonb(self, column: str) -> Column:
         """Create JSONB column (PostgreSQL)."""
-        column = Column(
+        col = Column(
             name=column,
             type="jsonb",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     # ========================================================================
     # Date/Time Types
@@ -381,72 +382,72 @@ class Blueprint:
 
     def date(self, column: str) -> Column:
         """Create DATE column."""
-        column = Column(
+        col = Column(
             name=column,
             type="date",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def date_time(self, column: str, precision: int = 0) -> Column:
         """Create DATETIME column."""
-        column = Column(
+        col = Column(
             name=column,
             type="date_time",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def date_time_tz(self, column: str, precision: int = 0) -> Column:
         """Create DATETIME with timezone column."""
-        column = Column(
+        col = Column(
             name=column,
             type="date_time_tz",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def time(self, column: str, precision: int = 0) -> Column:
         """Create TIME column."""
-        column = Column(
+        col = Column(
             name=column,
             type="time",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def time_tz(self, column: str, precision: int = 0) -> Column:
         """Create TIME with timezone column."""
-        column = Column(
+        col = Column(
             name=column,
             type="time_tz",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def timestamp(self, column: str, precision: int = 0) -> Column:
         """Create TIMESTAMP column."""
-        column = Column(
+        col = Column(
             name=column,
             type="timestamp",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def timestamp_tz(self, column: str, precision: int = 0) -> Column:
         """Create TIMESTAMP with timezone column."""
-        column = Column(
+        col = Column(
             name=column,
             type="timestamp_tz",
             precision=precision,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def timestamps(self, precision: int = 0) -> List[Column]:
         """Create created_at and updated_at columns (both nullable)."""
@@ -478,12 +479,12 @@ class Blueprint:
 
     def year(self, column: str) -> Column:
         """Create YEAR column."""
-        column = Column(
+        col = Column(
             name=column,
             type="year",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     # ========================================================================
     # Special Types
@@ -496,13 +497,13 @@ class Blueprint:
             column: Column name
             allowed: List of allowed values
         """
-        column = Column(
+        col = Column(
             name=column,
             type="enum",
             allowed=allowed,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def set_(self, column: str, allowed: List[str]) -> Column:
         """Create SET column (MySQL).
@@ -511,62 +512,64 @@ class Blueprint:
             column: Column name
             allowed: List of allowed values
         """
-        column = Column(
+        col = Column(
             name=column,
             type="set",
             allowed=allowed,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def uuid(self, column: str) -> Column:
         """Create UUID column."""
-        column = Column(
+        col = Column(
             name=column,
             type="uuid",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def ulid(self, column: str) -> Column:
         """Create ULID column."""
-        column = Column(
+        col = Column(
             name=column,
             type="ulid",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def ip_address(self, column: str) -> Column:
         """Create IP address column."""
-        column = Column(
+        col = Column(
             name=column,
             type="ip_address",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def mac_address(self, column: str) -> Column:
         """Create MAC address column."""
-        column = Column(
+        col = Column(
             name=column,
             type="mac_address",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def remember_token(self) -> Column:
         """Create remember token column."""
-        return self.string("remember_token", 100).nullable()
+        col = self.string("remember_token", 100)
+        col.nullable = True
+        return col
 
     def boolean(self, column: str) -> Column:
         """Create BOOLEAN column."""
-        column = Column(
+        col = Column(
             name=column,
             type="boolean",
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     def vector(self, column: str, dimensions: int) -> Column:
         """Create VECTOR column (for AI embeddings).
@@ -575,13 +578,13 @@ class Blueprint:
             column: Column name
             dimensions: Number of dimensions
         """
-        column = Column(
+        col = Column(
             name=column,
             type="vector",
             length=dimensions,
         )
-        self.columns.append(column)
-        return column
+        self.columns.append(col)
+        return col
 
     # ========================================================================
     # Morphs (Polymorphic Relationships)

@@ -1,6 +1,6 @@
 """Has-One relation implementation."""
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, Optional, Type, cast
 
 from pyloquent.orm.relations.relation import Relation, T
 
@@ -44,6 +44,7 @@ class HasOne(Relation[T]):
 
     def add_constraints(self) -> None:
         """Add constraints: WHERE foreign_key = parent.local_key."""
+        assert self._query is not None  # set by the ``query`` property before this call
         local_value = getattr(self.parent, self.local_key)
         self._query = self._query.where(self.foreign_key, local_value)
 
@@ -68,7 +69,7 @@ class HasOne(Relation[T]):
         attributes[self.foreign_key] = getattr(self.parent, self.local_key)
 
         # Create the model
-        return await self.related.create(attributes)
+        return cast(T, await self.related.create(attributes))
 
     async def save(self, model: T) -> T:
         """Save an existing model with the foreign key set.

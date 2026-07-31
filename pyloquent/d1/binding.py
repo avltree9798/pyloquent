@@ -90,12 +90,15 @@ The official Python Workers D1 API (``compatibility_flags = ["python_workers"]``
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pyloquent.d1._coerce import to_d1_params
 from pyloquent.database.connection import Connection
 from pyloquent.exceptions import QueryException
 from pyloquent.grammars.sqlite_grammar import SQLiteGrammar
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pyloquent.query.builder import QueryBuilder
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +119,7 @@ def _to_python(obj: Any) -> Any:
     """
     # Real Pyodide JsProxy — convert to Python native
     try:
-        from pyodide.ffi import JsProxy  # type: ignore[import]
+        from pyodide.ffi import JsProxy
         if isinstance(obj, JsProxy):
             return obj.to_py()
     except ImportError:
@@ -170,6 +173,8 @@ class D1BindingConnection(Connection):
         grammar: :class:`~pyloquent.grammars.sqlite_grammar.SQLiteGrammar` —
             D1 uses SQLite syntax.
     """
+
+    _grammar: SQLiteGrammar
 
     def __init__(self, binding: Any, config: Optional[Dict[str, Any]] = None) -> None:
         """Initialise the D1 binding connection.
@@ -328,7 +333,7 @@ class D1BindingConnection(Connection):
         try:
             stmts = [self._bind(self._prepare(sql), row) for row in rows]
             results = await self._batch_raw(stmts)
-            total = sum(
+            total: int = sum(
                 (r.get("meta", {}).get("changes", 0) if isinstance(r, dict) else 0)
                 for r in results
             )
@@ -450,7 +455,8 @@ class D1BindingConnection(Connection):
             raw = await _await_js(stmt.run())
             result = _to_python(raw)
             meta = result.get("meta", {}) if isinstance(result, dict) else {}
-            return meta.get("last_row_id") or meta.get("lastRowId")
+            last_id: Optional[int] = meta.get("last_row_id") or meta.get("lastRowId")
+            return last_id
         except QueryException:
             raise
         except Exception as exc:
@@ -460,7 +466,7 @@ class D1BindingConnection(Connection):
     # Batch API
     # ------------------------------------------------------------------
 
-    async def _batch_raw(self, stmts: List[Any]) -> List[Dict[str, Any]]:
+    async def _batch_raw(self, stmts: List[Any]) -> List[Any]:
         """Send a list of prepared statements via ``db.batch()``.
 
         Args:
@@ -548,7 +554,8 @@ class D1BindingConnection(Connection):
 
         try:
             raw = await _await_js(self._binding.exec(sql))
-            return _to_python(raw) if raw else {}
+            result: Dict[str, Any] = _to_python(raw) if raw else {}
+            return result
         except QueryException:
             raise
         except Exception as exc:
@@ -585,7 +592,7 @@ class D1BindingConnection(Connection):
                 return bytes(raw)
             # JS ArrayBuffer proxy — convert via Pyodide
             try:
-                from pyodide.ffi import JsProxy  # type: ignore[import]
+                from pyodide.ffi import JsProxy
                 if isinstance(raw, JsProxy):
                     return bytes(raw.to_py())
             except ImportError:
@@ -726,7 +733,7 @@ class D1BindingConnection(Connection):
     # QueryBuilder factory shortcut
     # ------------------------------------------------------------------
 
-    def table(self, name: str) -> "QueryBuilder":  # noqa: F821
+    def table(self, name: str) -> QueryBuilder[Any]:
         """Return a QueryBuilder scoped to ``name``.
 
         Args:
@@ -804,4 +811,5 @@ class D1Statement:
         Returns:
             Number of rows affected.
         """
-        return await self._conn.execute(self._sql, self._bindings)
+        affected: int = await self._conn.execute(self._sql, self._bindings)
+        return affected

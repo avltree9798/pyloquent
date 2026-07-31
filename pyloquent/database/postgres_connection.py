@@ -38,7 +38,7 @@ class PostgresConnection(Connection):
         self._ssl = config.get("ssl")
         self._min_size = config.get("min_size", 1)
         self._max_size = config.get("max_size", 10)
-        self._pool = None
+        self._pool: Any = None
 
     async def connect(self) -> None:
         """Establish PostgreSQL connection pool.
@@ -104,8 +104,31 @@ class PostgresConnection(Connection):
         except Exception:
             return False
 
+    async def _do_execute(
+        self, conn: Any, converted_sql: str, converted_bindings: List[Any]
+    ) -> Any:
+        """Run an execute on a specific asyncpg connection and normalise the result."""
+        head = converted_sql.strip().upper()
+        if head.startswith("INSERT") and "RETURNING" in head:
+            # Handle INSERT ... RETURNING
+            row = await conn.fetchrow(converted_sql, *converted_bindings)
+            return row[0] if row else None
+        result = await conn.execute(converted_sql, *converted_bindings)
+        # Parse result like "INSERT 0 1" or "UPDATE 3"
+        parts = result.split()
+        if parts[0] == "INSERT":
+            return int(parts[-1]) if len(parts) > 2 else None
+        elif parts[0] in ("UPDATE", "DELETE"):
+            return int(parts[-1])
+        return result
+
     async def execute(self, sql: str, bindings: Optional[List[Any]] = None) -> Any:
         """Execute a SQL statement.
+
+        When a transaction is active in the current async context the statement
+        runs on the pinned pool connection (so it participates in the
+        transaction); otherwise a connection is acquired from the pool for the
+        duration of this single statement.
 
         Args:
             sql: SQL statement to execute
@@ -122,20 +145,12 @@ class PostgresConnection(Connection):
             converted_sql = self._convert_placeholders(sql)
             converted_bindings = self._convert_bindings(bindings)
 
+            state = self._active_transaction.get()
+            if state is not None:
+                return await self._do_execute(state["conn"], converted_sql, converted_bindings)
+
             async with self._pool.acquire() as conn:
-                if converted_sql.strip().upper().startswith("INSERT") and "RETURNING" in converted_sql.upper():
-                    # Handle INSERT ... RETURNING
-                    row = await conn.fetchrow(converted_sql, *converted_bindings)
-                    return row[0] if row else None
-                else:
-                    result = await conn.execute(converted_sql, *converted_bindings)
-                    # Parse result like "INSERT 0 1" or "UPDATE 3"
-                    parts = result.split()
-                    if parts[0] == "INSERT":
-                        return int(parts[-1]) if len(parts) > 2 else None
-                    elif parts[0] in ("UPDATE", "DELETE"):
-                        return int(parts[-1])
-                    return result
+                return await self._do_execute(conn, converted_sql, converted_bindings)
         except Exception as e:
             raise QueryException(f"Query execution failed: {e}", sql, bindings)
 
@@ -157,6 +172,11 @@ class PostgresConnection(Connection):
         try:
             converted_sql = self._convert_placeholders(sql)
             converted_bindings = self._convert_bindings(bindings)
+
+            state = self._active_transaction.get()
+            if state is not None:
+                rows = await state["conn"].fetch(converted_sql, *converted_bindings)
+                return [dict(row) for row in rows]
 
             async with self._pool.acquire() as conn:
                 rows = await conn.fetch(converted_sql, *converted_bindings)
@@ -183,6 +203,11 @@ class PostgresConnection(Connection):
             converted_sql = self._convert_placeholders(sql)
             converted_bindings = self._convert_bindings(bindings)
 
+            state = self._active_transaction.get()
+            if state is not None:
+                row = await state["conn"].fetchrow(converted_sql, *converted_bindings)
+                return dict(row) if row else None
+
             async with self._pool.acquire() as conn:
                 row = await conn.fetchrow(converted_sql, *converted_bindings)
                 return dict(row) if row else None
@@ -202,7 +227,7 @@ class PostgresConnection(Connection):
 
         counter = [0]
 
-        def replace(match):
+        def replace(match: "re.Match[str]") -> str:
             counter[0] += 1
             return f"${counter[0]}"
 
@@ -218,17 +243,73 @@ class PostgresConnection(Connection):
 
         return PostgresGrammar()
 
+    async def _release(self, conn: Any) -> None:
+        """Return a pinned connection to the pool."""
+        if self._pool is None:
+            return
+        await self._pool.release(conn)
+
     async def begin_transaction(self) -> None:
-        """Begin a transaction."""
-        # Transactions are handled automatically by asyncpg
-        pass
+        """Begin a transaction (or a nested savepoint).
+
+        Acquires a single connection from the pool and pins it in the current
+        async context so that every subsequent ``execute``/``fetch_*`` in the
+        same context runs on it.  Nested calls start a nested asyncpg
+        transaction, which PostgreSQL implements with a ``SAVEPOINT``.
+
+        Raises:
+            QueryException: If the connection is not established.
+        """
+        if not self._pool:
+            raise QueryException("Not connected to database")
+
+        state = self._active_transaction.get()
+        if state is None:
+            conn = await self._pool.acquire()
+            transaction = conn.transaction()
+            await transaction.start()
+            # A stack of asyncpg Transaction objects (one per nesting level).
+            self._active_transaction.set({"conn": conn, "stack": [transaction]})
+        else:
+            # Nested transaction — asyncpg issues a SAVEPOINT automatically.
+            transaction = state["conn"].transaction()
+            await transaction.start()
+            state["stack"].append(transaction)
 
     async def commit(self) -> None:
-        """Commit current transaction."""
-        # Transactions are handled automatically by asyncpg
-        pass
+        """Commit the current transaction (or release the current savepoint).
+
+        Raises:
+            QueryException: If there is no active transaction.
+        """
+        state = self._active_transaction.get()
+        if state is None:
+            raise QueryException("No active transaction to commit")
+
+        transaction = state["stack"].pop()
+        try:
+            await transaction.commit()
+        finally:
+            if not state["stack"]:
+                # Outermost level committed — return the connection to the pool.
+                await self._release(state["conn"])
+                self._active_transaction.set(None)
 
     async def rollback(self) -> None:
-        """Rollback current transaction."""
-        # Transactions are handled automatically by asyncpg
-        pass
+        """Roll back the current transaction (or the current savepoint).
+
+        Lenient by design: if no transaction is active this is a no-op, so that
+        a failed commit followed by a rollback (the manager's pattern) does not
+        mask the original error.
+        """
+        state = self._active_transaction.get()
+        if state is None:
+            return
+
+        transaction = state["stack"].pop()
+        try:
+            await transaction.rollback()
+        finally:
+            if not state["stack"]:
+                await self._release(state["conn"])
+                self._active_transaction.set(None)

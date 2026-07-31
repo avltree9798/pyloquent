@@ -18,13 +18,13 @@ class WhereClause:
     type: str = "basic"  # "basic", "in", "not_in", "between", "not_between", "null", "not_null", "nested", "raw"
 
     # For nested queries
-    query: Optional["QueryBuilder"] = None
+    query: Optional["QueryBuilder[Any]"] = None
 
     # For raw where clauses
     sql: Optional[str] = None
     bindings: List[Any] = field(default_factory=list)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Validate the where clause after initialisation."""
         if self.type == "basic" and self.operator is None:
             raise ValueError("Operator is required for basic where clauses")
@@ -99,7 +99,7 @@ class OrderClause:
     column: str
     direction: str = "asc"  # "asc" or "desc"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Normalize direction to lowercase."""
         self.direction = self.direction.lower()
         if self.direction not in ("asc", "desc"):
@@ -136,7 +136,7 @@ class Aggregate:
     function: str  # "count", "max", "min", "sum", "avg"
     column: str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Normalize function name to lowercase."""
         self.function = self.function.lower()
         if self.function not in ("count", "max", "min", "sum", "avg"):
@@ -156,7 +156,7 @@ class CteClause:
     """Represents a Common Table Expression (WITH clause)."""
 
     name: str
-    query: "QueryBuilder"
+    query: "QueryBuilder[Any]"
     recursive: bool = False
     recursive_union_all: bool = True
 
@@ -194,7 +194,7 @@ class JoinRaw:
 class SubqueryJoin:
     """Represents a subquery JOIN clause."""
 
-    subquery: "QueryBuilder"
+    subquery: "QueryBuilder[Any]"
     alias: str
     first: str
     operator: str

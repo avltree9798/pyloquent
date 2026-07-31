@@ -1,9 +1,10 @@
 """Schema builder for executing DDL operations."""
 
-from typing import TYPE_CHECKING, Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 if TYPE_CHECKING:
     from pyloquent.database.manager import ConnectionManager
+    from pyloquent.schema.blueprint import Blueprint
 
 
 class SchemaBuilder:
@@ -41,7 +42,9 @@ class SchemaBuilder:
             manager = get_manager()
         self._manager = manager
 
-    async def create(self, table: str, callback: Callable, temporary: bool = False) -> None:
+    async def create(
+        self, table: str, callback: "Callable[[Blueprint], Any]", temporary: bool = False
+    ) -> None:
         """Create a new table.
 
         Args:
@@ -71,7 +74,9 @@ class SchemaBuilder:
         for statement in sql:
             await conn.execute(statement)
 
-    async def create_if_not_exists(self, table: str, callback: Callable) -> None:
+    async def create_if_not_exists(
+        self, table: str, callback: "Callable[[Blueprint], Any]"
+    ) -> None:
         """Create table if it doesn't exist.
 
         Args:
@@ -81,7 +86,7 @@ class SchemaBuilder:
         if not await self.has_table(table):
             await self.create(table, callback)
 
-    async def table(self, table: str, callback: Callable) -> None:
+    async def table(self, table: str, callback: "Callable[[Blueprint], Any]") -> None:
         """Modify an existing table.
 
         Args:
@@ -238,7 +243,7 @@ class SchemaBuilder:
         results = await conn.fetch_all(sql)
         return [row["name"] for row in results]
 
-    async def get_columns(self, table: str) -> List[dict]:
+    async def get_columns(self, table: str) -> List[Dict[str, Any]]:
         """Get columns for a table.
 
         Args:
@@ -253,7 +258,7 @@ class SchemaBuilder:
         sql, bindings = grammar.compile_get_columns(table)
         return await conn.fetch_all(sql, bindings)
 
-    async def get_indexes(self, table: str) -> List[dict]:
+    async def get_indexes(self, table: str) -> List[Dict[str, Any]]:
         """Get indexes for a table.
 
         Args:
@@ -268,7 +273,7 @@ class SchemaBuilder:
         sql, bindings = grammar.compile_get_indexes(table)
         return await conn.fetch_all(sql, bindings)
 
-    async def get_foreign_keys(self, table: str) -> List[dict]:
+    async def get_foreign_keys(self, table: str) -> List[Dict[str, Any]]:
         """Get foreign keys for a table.
 
         Args:

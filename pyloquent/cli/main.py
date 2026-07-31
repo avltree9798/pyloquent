@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from pyloquent.cli.commands import (
+    Command,
     MakeMigrationCommand,
     MakeModelCommand,
     MigrateCommand,
@@ -136,7 +137,7 @@ async def run_command(args: argparse.Namespace) -> int:
 
     try:
         if command == "make:migration":
-            cmd = MakeMigrationCommand(
+            cmd: Command = MakeMigrationCommand(
                 migrations_path=args.path,
             )
             await cmd.handle(

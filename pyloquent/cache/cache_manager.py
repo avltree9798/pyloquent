@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from typing import Any, Dict, Optional, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Type, Union
 
 from pyloquent.cache.stores import CacheStore, FileStore, MemoryStore, RedisStore
 
@@ -129,7 +129,9 @@ class CacheManager:
 
         return await self._store.has(key)
 
-    async def remember(self, key: str, seconds: Optional[int], callback: callable) -> Any:
+    async def remember(
+        self, key: str, seconds: Optional[int], callback: Callable[..., Any]
+    ) -> Any:
         """Get an item from cache or execute callback and store result.
 
         Args:
@@ -157,7 +159,7 @@ class CacheManager:
 
         return value
 
-    async def remember_forever(self, key: str, callback: callable) -> Any:
+    async def remember_forever(self, key: str, callback: Callable[..., Any]) -> Any:
         """Get an item from cache or execute callback and store forever.
 
         Args:
@@ -169,7 +171,7 @@ class CacheManager:
         """
         return await self.remember(key, None, callback)
 
-    async def sear(self, key: str, callback: callable) -> Any:
+    async def sear(self, key: str, callback: Callable[..., Any]) -> Any:
         """Get an item from cache or execute callback and store forever (alias).
 
         Args:
@@ -205,7 +207,7 @@ class CacheManager:
         return ":".join(str(c) for c in components)
 
     @staticmethod
-    def query_key(sql: str, bindings: list) -> str:
+    def query_key(sql: str, bindings: List[Any]) -> str:
         """Generate a cache key for a query.
 
         Args:
@@ -226,7 +228,7 @@ import asyncio
 class TaggedCacheManager:
     """Cache manager with tag support."""
 
-    def __init__(self, manager: CacheManager, tags: list):
+    def __init__(self, manager: CacheManager, tags: List[str]) -> None:
         """Initialize tagged cache manager.
 
         Args:
@@ -264,7 +266,9 @@ class TaggedCacheManager:
         """Check if an item exists in the cache."""
         return await self._manager.has(self._tagged_key(key))
 
-    async def remember(self, key: str, seconds: Optional[int], callback: callable) -> Any:
+    async def remember(
+        self, key: str, seconds: Optional[int], callback: Callable[..., Any]
+    ) -> Any:
         """Get an item from cache or execute callback and store result."""
         tagged_key = self._tagged_key(key)
 

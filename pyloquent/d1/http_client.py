@@ -127,7 +127,8 @@ class D1HttpClient:
         if not query_result.get("success"):
             raise QueryException(f"D1 query execution failed")
 
-        return query_result.get("results", [])
+        rows: List[Dict[str, Any]] = query_result.get("results", [])
+        return rows
 
     async def execute(self, sql: str, params: Optional[List[Any]] = None) -> Dict[str, Any]:
         """Execute a SQL statement (INSERT, UPDATE, DELETE) via D1 HTTP API.

@@ -1,6 +1,6 @@
 """D1 database connection for Pyloquent ORM."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from pyloquent.database.connection import Connection
 from pyloquent.d1.http_client import D1HttpClient
@@ -43,7 +43,7 @@ class D1Connection(Connection):
         """
         super().__init__(config)
         self._http_client: Optional[D1HttpClient] = None
-        self._binding: Optional[Any] = None
+        self._binding: Any = None
         self._grammar: Optional[Grammar] = None
 
     def get_grammar(self) -> Grammar:
@@ -180,7 +180,8 @@ class D1Connection(Connection):
             else:
                 result = await self._binding.exec(sql)
 
-            return result.results if hasattr(result, "results") else []
+            rows: List[Dict[str, Any]] = result.results if hasattr(result, "results") else []
+            return rows
         except Exception as e:
             raise QueryException(f"D1 binding query failed: {e}")
 
@@ -214,7 +215,7 @@ class D1Connection(Connection):
         """Rollback the current transaction."""
         await self.execute("ROLLBACK")
 
-    async def transaction(self, callback: callable):
+    async def transaction(self, callback: Callable[[], Awaitable[Any]]) -> Any:
         """Execute a callback within a transaction.
 
         Args:

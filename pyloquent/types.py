@@ -23,8 +23,8 @@ QueryResult = List[Dict[str, Any]]
 SingleResult = Optional[Dict[str, Any]]
 
 # Callback types
-WhereCallback = Callable[["QueryBuilder"], None]
-ScopeCallback = Callable[["QueryBuilder"], "QueryBuilder"]
+WhereCallback = Callable[["QueryBuilder[Any]"], None]
+ScopeCallback = Callable[["QueryBuilder[Any]"], "QueryBuilder[Any]"]
 
 # Relation types
 RelationValue = Union[List[Any], Optional[Any]]

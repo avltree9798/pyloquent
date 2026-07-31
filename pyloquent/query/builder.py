@@ -7,6 +7,7 @@ from typing import (
     Callable,
     Coroutine,
     Dict,
+    Generator,
     Generic,
     List,
     Optional,
@@ -22,9 +23,11 @@ from pyloquent.query.expression import (
     HavingClause,
     JoinClause,
     JoinCondition,
+    JoinRaw,
     OrderClause,
     RawExpression,
     RawOrderClause,
+    SubqueryJoin,
     WhereClause,
 )
 
@@ -34,8 +37,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.collection import Collection
     from pyloquent.orm.model import Model
 
-T = TypeVar("T")
-ModelType = TypeVar("ModelType", bound="Model")
+T = TypeVar("T", bound="Model")
 
 _UNSET = object()
 
@@ -58,7 +60,7 @@ class QueryBuilder(Generic[T]):
         self,
         grammar: "Grammar",
         connection: Optional["Connection"] = None,
-        model_class: Optional[Type[ModelType]] = None,
+        model_class: Optional[Type[T]] = None,
     ):
         """Initialize the query builder.
 
@@ -73,12 +75,12 @@ class QueryBuilder(Generic[T]):
 
         # Query state
         self._table: Optional[str] = None
-        self._selects: List[Union[str, Dict[str, str]]] = []
+        self._selects: List[Union[str, Dict[str, str], RawExpression]] = []
         self._distinct: bool = False
         self._distinct_on: Optional[List[str]] = None
         self._wheres: List[WhereClause] = []
-        self._joins: List[JoinClause] = []
-        self._orders: List[OrderClause] = []
+        self._joins: List[Union[JoinClause, JoinRaw, SubqueryJoin]] = []
+        self._orders: List[Union[OrderClause, RawOrderClause]] = []
         self._groups: List[str] = []
         self._havings: List[HavingClause] = []
         self._limit: Optional[int] = None
@@ -89,7 +91,7 @@ class QueryBuilder(Generic[T]):
         self._eager_loads: List[str] = []
 
         # Global scopes
-        self._scopes: Dict[str, Callable] = {}
+        self._scopes: Dict[str, Callable[..., Any]] = {}
         self._removed_scopes: List[str] = []
 
         # Caching
@@ -206,7 +208,7 @@ class QueryBuilder(Generic[T]):
 
     def where(
         self,
-        column: Union[str, Callable[["QueryBuilder[T]"], None], dict],
+        column: Union[str, Callable[["QueryBuilder[T]"], None], Dict[str, Any]],
         operator: Any = None,
         value: Any = _UNSET,
         boolean: str = "and",
@@ -490,7 +492,7 @@ class QueryBuilder(Generic[T]):
         return self.where_raw(sql, bindings, boolean="or")
 
     def where_column(
-        self, first: str, operator: Any = None, second: str = None, boolean: str = "and"
+        self, first: str, operator: Any = None, second: Optional[str] = None, boolean: str = "and"
     ) -> "QueryBuilder[T]":
         """Add a WHERE clause comparing two columns.
 
@@ -519,7 +521,7 @@ class QueryBuilder(Generic[T]):
         return self.where_raw(sql, boolean=boolean)
 
     def _where_nested(
-        self, callback: Callable[["QueryBuilder[T]"], None], boolean: str = "and"
+        self, callback: Callable[["QueryBuilder[T]"], Any], boolean: str = "and"
     ) -> "QueryBuilder[T]":
         """Add a nested WHERE clause group.
 
@@ -531,7 +533,7 @@ class QueryBuilder(Generic[T]):
             Self for chaining
         """
         # Create a nested query builder
-        nested = QueryBuilder(self.grammar)
+        nested: "QueryBuilder[Any]" = QueryBuilder(self.grammar)
         nested._table = self._table
 
         # Execute callback to build nested query
@@ -565,8 +567,8 @@ class QueryBuilder(Generic[T]):
         self,
         table: str,
         first: str,
-        operator: str = None,
-        second: str = None,
+        operator: Optional[str] = None,
+        second: Optional[str] = None,
         type: str = "inner",
     ) -> "QueryBuilder[T]":
         """Add a JOIN clause.
@@ -587,13 +589,14 @@ class QueryBuilder(Generic[T]):
             operator = "="
 
         join = JoinClause(table=table, type=type)
-        join.add_condition(first, operator, second)
+        if operator is not None and second is not None:
+            join.add_condition(first, operator, second)
 
         self._joins.append(join)
         return self
 
     def left_join(
-        self, table: str, first: str, operator: str = None, second: str = None
+        self, table: str, first: str, operator: Optional[str] = None, second: Optional[str] = None
     ) -> "QueryBuilder[T]":
         """Add a LEFT JOIN clause.
 
@@ -609,7 +612,7 @@ class QueryBuilder(Generic[T]):
         return self.join(table, first, operator, second, type="left")
 
     def right_join(
-        self, table: str, first: str, operator: str = None, second: str = None
+        self, table: str, first: str, operator: Optional[str] = None, second: Optional[str] = None
     ) -> "QueryBuilder[T]":
         """Add a RIGHT JOIN clause.
 
@@ -637,7 +640,7 @@ class QueryBuilder(Generic[T]):
         return self
 
     def full_join(
-        self, table: str, first: str, operator: str = None, second: str = None
+        self, table: str, first: str, operator: Optional[str] = None, second: Optional[str] = None
     ) -> "QueryBuilder[T]":
         """Add a FULL OUTER JOIN clause.
 
@@ -665,13 +668,12 @@ class QueryBuilder(Generic[T]):
         Example:
             query.join_raw('LEFT JOIN orders o ON o.user_id = users.id AND o.active = ?', [1])
         """
-        from pyloquent.query.expression import JoinRaw
         self._joins.append(JoinRaw(sql=sql, bindings=bindings or []))
         return self
 
     def join_sub(
         self,
-        query: Union["QueryBuilder", Callable[["QueryBuilder"], None]],
+        query: Union["QueryBuilder[Any]", Callable[["QueryBuilder[Any]"], None]],
         alias: str,
         first: str,
         operator: str,
@@ -700,10 +702,8 @@ class QueryBuilder(Generic[T]):
                 second='paid_orders.user_id',
             ).get()
         """
-        from pyloquent.query.expression import SubqueryJoin
-
         if callable(query) and not isinstance(query, QueryBuilder):
-            sub = QueryBuilder(self.grammar, self.connection)
+            sub: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
             query(sub)
             query = sub
 
@@ -721,7 +721,7 @@ class QueryBuilder(Generic[T]):
 
     def left_join_sub(
         self,
-        query: Union["QueryBuilder", Callable[["QueryBuilder"], None]],
+        query: Union["QueryBuilder[Any]", Callable[["QueryBuilder[Any]"], None]],
         alias: str,
         first: str,
         operator: str,
@@ -800,7 +800,7 @@ class QueryBuilder(Generic[T]):
     def with_cte(
         self,
         name: str,
-        query: Union["QueryBuilder", Callable[["QueryBuilder"], None]],
+        query: Union["QueryBuilder[Any]", Callable[["QueryBuilder[Any]"], None]],
     ) -> "QueryBuilder[T]":
         """Add a Common Table Expression (WITH clause).
 
@@ -823,7 +823,7 @@ class QueryBuilder(Generic[T]):
         from pyloquent.query.expression import CteClause
 
         if callable(query) and not isinstance(query, QueryBuilder):
-            sub = QueryBuilder(self.grammar, self.connection)
+            sub: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
             query(sub)
             query = sub
 
@@ -833,8 +833,8 @@ class QueryBuilder(Generic[T]):
     def with_recursive_cte(
         self,
         name: str,
-        base: Union["QueryBuilder", Callable[["QueryBuilder"], None]],
-        recursive: Union["QueryBuilder", Callable[["QueryBuilder"], None]],
+        base: Union["QueryBuilder[Any]", Callable[["QueryBuilder[Any]"], None]],
+        recursive: Union["QueryBuilder[Any]", Callable[["QueryBuilder[Any]"], None]],
         union_all: bool = True,
     ) -> "QueryBuilder[T]":
         """Add a recursive Common Table Expression (WITH RECURSIVE).
@@ -867,12 +867,12 @@ class QueryBuilder(Generic[T]):
         from pyloquent.query.expression import CteClause, RawExpression
 
         if callable(base) and not isinstance(base, QueryBuilder):
-            sub_base = QueryBuilder(self.grammar, self.connection)
+            sub_base: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
             base(sub_base)
             base = sub_base
 
         if callable(recursive) and not isinstance(recursive, QueryBuilder):
-            sub_rec = QueryBuilder(self.grammar, self.connection)
+            sub_rec: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
             recursive(sub_rec)
             recursive = sub_rec
 
@@ -881,7 +881,7 @@ class QueryBuilder(Generic[T]):
         base_sql, base_bindings = self.grammar.compile_select(base)
         rec_sql, rec_bindings = self.grammar.compile_select(recursive)
 
-        composed = QueryBuilder(self.grammar, self.connection)
+        composed: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
         composed._table = "(recursive)"
         composed._selects = [
             RawExpression(f"{base_sql} {union_keyword} {rec_sql}", base_bindings + rec_bindings)
@@ -961,7 +961,7 @@ class QueryBuilder(Generic[T]):
     # Scopes
     # ========================================================================
 
-    def with_global_scope(self, name: str, callback: Callable) -> "QueryBuilder[T]":
+    def with_global_scope(self, name: str, callback: Callable[..., Any]) -> "QueryBuilder[T]":
         """Add a global scope to the query.
 
         Args:
@@ -1017,7 +1017,7 @@ class QueryBuilder(Generic[T]):
     # Caching
     # ========================================================================
 
-    def cache(self, ttl: int = 3600, key: Optional[str] = None) -> "QueryBuilder[T]":
+    def cache(self, ttl: Optional[int] = 3600, key: Optional[str] = None) -> "QueryBuilder[T]":
         """Enable caching for this query.
 
         Args:
@@ -1096,7 +1096,7 @@ class QueryBuilder(Generic[T]):
         cache_key = self._cache_key or self._generate_cache_key()
 
         # Try to get from cache
-        cached = await cache.get(cache_key)
+        cached: Optional["Collection[T]"] = await cache.get(cache_key)
         if cached is not None:
             return cached
 
@@ -1135,7 +1135,8 @@ class QueryBuilder(Generic[T]):
 
         from pyloquent.orm.collection import Collection
 
-        return Collection(results)
+        raw_collection: "Collection[Any]" = Collection(results)
+        return raw_collection
 
     # ========================================================================
     # Ordering, Grouping, Limiting
@@ -1492,7 +1493,7 @@ class QueryBuilder(Generic[T]):
     def where_has(
         self,
         relation: str,
-        callback: Optional[Callable[["QueryBuilder"], None]] = None,
+        callback: Optional[Callable[["QueryBuilder[Any]"], None]] = None,
         operator: str = ">=",
         count: int = 1,
     ) -> "QueryBuilder[T]":
@@ -1517,7 +1518,7 @@ class QueryBuilder(Generic[T]):
     def or_where_has(
         self,
         relation: str,
-        callback: Optional[Callable[["QueryBuilder"], None]] = None,
+        callback: Optional[Callable[["QueryBuilder[Any]"], None]] = None,
         operator: str = ">=",
         count: int = 1,
     ) -> "QueryBuilder[T]":
@@ -1540,7 +1541,7 @@ class QueryBuilder(Generic[T]):
         operator: str,
         count: int,
         boolean: str = "and",
-        callback: Optional[Callable[["QueryBuilder"], None]] = None,
+        callback: Optional[Callable[["QueryBuilder[Any]"], None]] = None,
     ) -> "QueryBuilder[T]":
         """Add a has relation constraint using a proper EXISTS subquery."""
         if self.model_class is not None:
@@ -1553,7 +1554,9 @@ class QueryBuilder(Generic[T]):
                     related_class = rel_instance.related
                     related_table = getattr(related_class, "__table__", None) or related_class._get_default_table_name()
 
-                    subquery = QueryBuilder(self.grammar, self.connection, related_class)
+                    subquery: "QueryBuilder[Any]" = QueryBuilder(
+                        self.grammar, self.connection, related_class
+                    )
                     subquery._table = related_table
 
                     from pyloquent.orm.relations.has_many import HasMany
@@ -1616,7 +1619,8 @@ class QueryBuilder(Generic[T]):
         Returns:
             Row count
         """
-        return await self._aggregate("count", column)
+        result: int = await self._aggregate("count", column)
+        return result
 
     async def max(self, column: str) -> Any:
         """Get the maximum value of a column.
@@ -1755,7 +1759,7 @@ class QueryBuilder(Generic[T]):
                     row_key = {col: result.get(col) for col in pk_attr}
                 else:
                     row_key = result.get(pk_attr)
-                cached = imap.get(self.model_class, row_key)
+                cached: Optional[T] = imap.get(self.model_class, row_key)
                 if cached is not None:
                     return cached
 
@@ -1776,7 +1780,7 @@ class QueryBuilder(Generic[T]):
                     pass
             return model
 
-        return result  # type: ignore
+        return result  # type: ignore[return-value]
 
     async def first_or_fail(self) -> T:
         """Execute the query and return the first result or raise an exception.
@@ -1868,7 +1872,7 @@ class QueryBuilder(Generic[T]):
         Returns:
             Column value or None
         """
-        result = await self.first()
+        result: Any = await self.first()
         if result is None:
             return None
         if isinstance(result, dict):
@@ -1970,7 +1974,7 @@ class QueryBuilder(Generic[T]):
         if not self.connection:
             raise QueryException("No database connection available")
 
-        result = await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
         return result
 
     async def update_all(self, values: Dict[str, Any]) -> int:
@@ -1987,7 +1991,7 @@ class QueryBuilder(Generic[T]):
         if not self.connection:
             raise QueryException("No database connection available")
 
-        result = await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
         return result
 
     async def delete(self) -> int:
@@ -2009,7 +2013,7 @@ class QueryBuilder(Generic[T]):
         if not self.connection:
             raise QueryException("No database connection available")
 
-        result = await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
         return result
 
     async def delete_all(self) -> int:
@@ -2023,7 +2027,7 @@ class QueryBuilder(Generic[T]):
         if not self.connection:
             raise QueryException("No database connection available")
 
-        result = await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
         return result
 
     async def increment(self, column: str, amount: Union[int, float] = 1, extra: Optional[Dict[str, Any]] = None) -> int:
@@ -2040,7 +2044,8 @@ class QueryBuilder(Generic[T]):
         sql, bindings = self.grammar.compile_increment(self, column, amount, extra or {})
         if not self.connection:
             raise QueryException("No database connection available")
-        return await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
+        return result
 
     async def decrement(self, column: str, amount: Union[int, float] = 1, extra: Optional[Dict[str, Any]] = None) -> int:
         """Atomically decrement a column by the given amount.
@@ -2095,7 +2100,8 @@ class QueryBuilder(Generic[T]):
         sql, bindings = self.grammar.compile_upsert(self, values, unique_by, update_columns or [])
         if not self.connection:
             raise QueryException("No database connection available")
-        return await self.connection.execute(sql, bindings)
+        result: int = await self.connection.execute(sql, bindings)
+        return result
 
     async def update_or_insert(self, attributes: Dict[str, Any], values: Optional[Dict[str, Any]] = None) -> bool:
         """Insert or update a single record.
@@ -2153,7 +2159,7 @@ class QueryBuilder(Generic[T]):
             sql = sql.replace("?", replacement, 1)
         return sql
 
-    def where_exists(self, callback: Callable[["QueryBuilder"], None]) -> "QueryBuilder[T]":
+    def where_exists(self, callback: Callable[["QueryBuilder[Any]"], None]) -> "QueryBuilder[T]":
         """Add a WHERE EXISTS subquery constraint.
 
         Args:
@@ -2162,12 +2168,14 @@ class QueryBuilder(Generic[T]):
         Returns:
             Self for chaining
         """
-        subquery = QueryBuilder(self.grammar, self.connection)
+        subquery: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
         callback(subquery)
         self._wheres.append(WhereClause(column="", boolean="and", type="exists", query=subquery))
         return self
 
-    def where_not_exists(self, callback: Callable[["QueryBuilder"], None]) -> "QueryBuilder[T]":
+    def where_not_exists(
+        self, callback: Callable[["QueryBuilder[Any]"], None]
+    ) -> "QueryBuilder[T]":
         """Add a WHERE NOT EXISTS subquery constraint.
 
         Args:
@@ -2176,7 +2184,7 @@ class QueryBuilder(Generic[T]):
         Returns:
             Self for chaining
         """
-        subquery = QueryBuilder(self.grammar, self.connection)
+        subquery: "QueryBuilder[Any]" = QueryBuilder(self.grammar, self.connection)
         callback(subquery)
         self._wheres.append(WhereClause(column="", boolean="and", type="not_exists", query=subquery))
         return self
@@ -2202,8 +2210,8 @@ class QueryBuilder(Generic[T]):
     def when(
         self,
         condition: Any,
-        callback: Callable[["QueryBuilder"], "QueryBuilder[T]"],
-        default: Optional[Callable[["QueryBuilder"], "QueryBuilder[T]"]] = None,
+        callback: Callable[["QueryBuilder[Any]"], "QueryBuilder[T]"],
+        default: Optional[Callable[["QueryBuilder[Any]"], "QueryBuilder[T]"]] = None,
     ) -> "QueryBuilder[T]":
         """Apply a callback only when condition is truthy.
 
@@ -2224,8 +2232,8 @@ class QueryBuilder(Generic[T]):
     def unless(
         self,
         condition: Any,
-        callback: Callable[["QueryBuilder"], "QueryBuilder[T]"],
-        default: Optional[Callable[["QueryBuilder"], "QueryBuilder[T]"]] = None,
+        callback: Callable[["QueryBuilder[Any]"], "QueryBuilder[T]"],
+        default: Optional[Callable[["QueryBuilder[Any]"], "QueryBuilder[T]"]] = None,
     ) -> "QueryBuilder[T]":
         """Apply a callback only when condition is falsy.
 
@@ -2239,7 +2247,7 @@ class QueryBuilder(Generic[T]):
         """
         return self.when(not condition, callback, default)
 
-    def tap(self, callback: Callable[["QueryBuilder"], None]) -> "QueryBuilder[T]":
+    def tap(self, callback: Callable[["QueryBuilder[Any]"], None]) -> "QueryBuilder[T]":
         """Tap into the query chain without affecting it.
 
         Args:
@@ -2404,7 +2412,7 @@ class QueryBuilder(Generic[T]):
         Yields:
             Lists of records
         """
-        last_id = None
+        last_id: Any = None
 
         while True:
             query = self.limit(count).order_by(column)
@@ -2423,7 +2431,7 @@ class QueryBuilder(Generic[T]):
             if len(results_list) < count:
                 break
 
-            last_result = results_list[-1]
+            last_result: Any = results_list[-1]
             if isinstance(last_result, dict):
                 last_id = last_result.get(column)
             else:
@@ -2447,7 +2455,9 @@ class QueryBuilder(Generic[T]):
         Returns:
             New query builder with same state
         """
-        new_builder = QueryBuilder(self.grammar, self.connection, self.model_class)
+        new_builder: "QueryBuilder[T]" = QueryBuilder(
+            self.grammar, self.connection, self.model_class
+        )
         new_builder._table = self._table
         new_builder._selects = self._selects.copy()
         new_builder._distinct = self._distinct
@@ -2506,7 +2516,8 @@ class QueryBuilder(Generic[T]):
         from pyloquent.orm.collection import Collection
 
         if not self.model_class:
-            return Collection(results)
+            raw_collection: "Collection[Any]" = Collection(results)
+            return raw_collection
 
         import asyncio
         model_field_names = set(self.model_class.model_fields.keys())
@@ -2582,6 +2593,10 @@ class QueryBuilder(Generic[T]):
         if not first_model:  # pragma: no cover
             return  # pragma: no cover
 
+        # Eager loading is only ever driven by a model-backed query, so the
+        # model class is guaranteed to be set by the caller.
+        assert self.model_class is not None
+
         # Check if relation method exists
         if not hasattr(first_model, relation_name):
             from pyloquent.exceptions import RelationNotFoundException
@@ -2597,7 +2612,7 @@ class QueryBuilder(Generic[T]):
         ).get()
 
         # Group related models by foreign key
-        dictionary = {}
+        dictionary: Dict[Any, List[Any]] = {}
         for related in related_models:
             key = getattr(related, relation.foreign_key)
             if key not in dictionary:
@@ -2609,9 +2624,9 @@ class QueryBuilder(Generic[T]):
 
         for model in models:
             key = getattr(model, relation.local_key)
-            matches = Collection(dictionary.get(key, []))
+            matches: "Collection[Any]" = Collection(dictionary.get(key, []))
             model.set_relation(relation_name, matches)
 
-    def __await__(self):
+    def __await__(self) -> Generator[Any, None, "Collection[T]"]:
         """Allow awaiting the query builder directly."""
         return self.get().__await__()

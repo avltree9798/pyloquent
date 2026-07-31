@@ -47,7 +47,7 @@ class Factory(ABC, Generic[T]):
     _faker: Any = None
     _count: int = 1
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the factory."""
         pass
 
@@ -234,7 +234,7 @@ class Factory(ABC, Generic[T]):
         """
         return random.choice([True, False])
 
-    def random_date(self, start: date = None, end: date = None) -> date:
+    def random_date(self, start: Optional[date] = None, end: Optional[date] = None) -> date:
         """Generate a random date.
 
         Args:
@@ -253,7 +253,9 @@ class Factory(ABC, Generic[T]):
         random_days = random.randint(0, days)
         return start + timedelta(days=random_days)
 
-    def random_datetime(self, start: datetime = None, end: datetime = None) -> datetime:
+    def random_datetime(
+        self, start: Optional[datetime] = None, end: Optional[datetime] = None
+    ) -> datetime:
         """Generate a random datetime.
 
         Args:
@@ -296,7 +298,7 @@ class Factory(ABC, Generic[T]):
         return random.choices(choices, k=count)
 
     @classmethod
-    async def create_batch(cls, count: int, **overrides) -> Collection[T]:
+    async def create_batch(cls, count: int, **overrides: Any) -> Collection[T]:
         """Create multiple models in a batch.
 
         Args:
@@ -310,7 +312,7 @@ class Factory(ABC, Generic[T]):
         return await factory.create_many(count, overrides)
 
     @classmethod
-    def make_batch(cls, count: int, **overrides) -> List[T]:
+    def make_batch(cls, count: int, **overrides: Any) -> List[T]:
         """Make multiple models without saving.
 
         Args:

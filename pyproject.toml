@@ -1,6 +1,6 @@
 [project]
 name = "pyloquent"
-version = "0.3.19"
+version = "0.4.0"
 description = "Eloquent-inspired ORM for Python with Pydantic and FastAPI support"
 readme = "README.md"
 license = {text = "MIT"}
@@ -60,6 +60,7 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "pytest-cov>=4.0.0",
     "mypy>=1.0.0",
+    "types-python-dateutil",
     "ruff>=0.1.0",
     "pre-commit>=3.0.0",
 ]

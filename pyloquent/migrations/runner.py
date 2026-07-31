@@ -119,7 +119,9 @@ class MigrationRunner:
             result = await self.connection.fetch_one(
                 f"SELECT MAX(batch) as batch FROM {self._migration_table}"
             )
-            return result["batch"] or 0
+            if result is None:
+                return 0
+            return int(result["batch"] or 0)
         except Exception:
             return 0
 

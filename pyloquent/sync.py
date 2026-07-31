@@ -36,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import functools
 from contextlib import contextmanager
-from typing import Any, Coroutine, Generator, TypeVar
+from typing import Any, Callable, Coroutine, Generator, List, TypeVar
 
 T = TypeVar("T")
 
@@ -71,13 +71,13 @@ def run_sync(coro: Coroutine[Any, Any, T]) -> T:
         # Use a thread to avoid deadlock.
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(asyncio.run, coro)
+            future = pool.submit(lambda: asyncio.run(coro))
             return future.result()
 
     return asyncio.run(coro)
 
 
-def sync(func):
+def sync(func: Callable[..., Coroutine[Any, Any, T]]) -> Callable[..., T]:
     """Decorator that converts an async function into a synchronous one.
 
     Args:
@@ -95,7 +95,7 @@ def sync(func):
         users = get_users()  # No await needed
     """
     @functools.wraps(func)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> T:
         return run_sync(func(*args, **kwargs))
     return wrapper
 
@@ -125,7 +125,11 @@ class SyncConnectionManager:
         """
         from pyloquent.database.manager import ConnectionManager
 
-        self._manager = ConnectionManager()
+        # ``ConnectionManager.__init__`` is currently untyped; route construction
+        # through an ``Any``-typed alias so this typed context does not trip
+        # ``no-untyped-call`` while keeping ``_manager`` fully typed downstream.
+        manager_factory: Any = ConnectionManager
+        self._manager: ConnectionManager = manager_factory()
         for name, config in connections.items():
             self._manager.add_connection(name, config)
         self._default = default
@@ -235,24 +239,30 @@ class SyncQueryProxy:
 
     def insert(self, values: Any) -> bool:
         """Insert records synchronously."""
-        return run_sync(self._builder.insert(values))
+        result: bool = run_sync(self._builder.insert(values))
+        return result
 
     def update(self, values: Any) -> int:
         """Update records synchronously."""
-        return run_sync(self._builder.update(values))
+        result: int = run_sync(self._builder.update(values))
+        return result
 
     def delete(self) -> int:
         """Delete records synchronously."""
-        return run_sync(self._builder.delete())
+        result: int = run_sync(self._builder.delete())
+        return result
 
     def count(self, column: str = "*") -> int:
         """Return the row count synchronously."""
-        return run_sync(self._builder.count(column))
+        result: int = run_sync(self._builder.count(column))
+        return result
 
     def exists(self) -> bool:
         """Check if any records exist synchronously."""
-        return run_sync(self._builder.exists())
+        result: bool = run_sync(self._builder.exists())
+        return result
 
-    def pluck(self, column: str) -> list:
+    def pluck(self, column: str) -> List[Any]:
         """Get a list of column values synchronously."""
-        return run_sync(self._builder.pluck(column))
+        result: List[Any] = run_sync(self._builder.pluck(column))
+        return result

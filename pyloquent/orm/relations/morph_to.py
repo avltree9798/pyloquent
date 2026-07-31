@@ -1,11 +1,12 @@
 """Morph-To relationship implementation (polymorphic inverse)."""
 
-from typing import TYPE_CHECKING, Any, Optional, Type
+from typing import TYPE_CHECKING, Any, Optional, Type, cast
 
 from pyloquent.orm.relations.relation import Relation, T
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
+    from pyloquent.query.builder import QueryBuilder
 
 
 class MorphTo(Relation[T]):
@@ -79,10 +80,10 @@ class MorphTo(Relation[T]):
                 import importlib
 
                 module = importlib.import_module(module_name)
-                return getattr(module, class_name)
+                return cast("Optional[Type[T]]", getattr(module, class_name))
             else:
                 # Try to find in globals
-                return globals().get(type_value)
+                return cast("Optional[Type[T]]", globals().get(type_value))
         except (ImportError, AttributeError):
             return None
 
@@ -97,6 +98,7 @@ class MorphTo(Relation[T]):
     def add_constraints(self) -> None:
         """Add constraints to the query."""
         if self._related_class:
+            assert self._query is not None  # set by the ``query`` property before this call
             id_value = getattr(self.parent, self.id_column)
             self._query = self._query.where(self.owner_key, id_value)
 

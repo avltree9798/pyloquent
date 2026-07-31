@@ -31,3 +31,23 @@ jobs:
       - name: Run tests with coverage (3.12 only)
         if: matrix.python-version == '3.12'
         run: pytest tests/ --cov=pyloquent --cov-report=term-missing --cov-fail-under=100 -q --tb=short
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install package and type-check tooling
+        # Pin mypy to match .pre-commit-config.yaml so local and CI agree.
+        run: |
+          pip install -e "."
+          pip install mypy==1.7.1 types-python-dateutil
+
+      - name: Type check (mypy --strict)
+        run: mypy --strict --ignore-missing-imports -p pyloquent

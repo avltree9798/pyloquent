@@ -1,18 +1,20 @@
 """MySQL grammar implementation."""
 
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pyloquent.grammars.grammar import Grammar
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.query.builder import QueryBuilder
+    from pyloquent.schema.blueprint import Blueprint
+    from pyloquent.schema.column import Column
 
 
 class MySQLGrammar(Grammar):
     """Grammar for MySQL database."""
 
     def compile_insert_get_id(
-        self, query: "QueryBuilder", values: dict, sequence: str = "id"
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any], sequence: str = "id"
     ) -> Tuple[str, List[Any]]:
         """Compile an INSERT query that returns the inserted ID.
 
@@ -81,7 +83,9 @@ class MySQLGrammar(Grammar):
             opts.append(f"COMMENT={self._quote_string(blueprint._comment)}")
         return (" " + " ".join(opts)) if opts else ""
 
-    def compile_update(self, query: "QueryBuilder", values: dict) -> Tuple[str, List[Any]]:
+    def compile_update(
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any]
+    ) -> Tuple[str, List[Any]]:
         """Compile an UPDATE query.
 
         MySQL supports ORDER BY and LIMIT in UPDATE statements.
@@ -105,7 +109,7 @@ class MySQLGrammar(Grammar):
 
         return sql, bindings
 
-    def compile_delete(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def compile_delete(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile a DELETE query.
 
         MySQL supports ORDER BY and LIMIT in DELETE statements.
@@ -268,7 +272,7 @@ class MySQLGrammar(Grammar):
             f"RENAME INDEX {self._wrap_column(from_name)} TO {self._wrap_column(to_name)}"
         )
 
-    def _compile_change_column(self, table: str, column) -> List[str]:  # noqa: ANN001
+    def _compile_change_column(self, table: str, column: "Column") -> List[str]:
         """MySQL modifies a column in place via ALTER TABLE ... MODIFY COLUMN."""
         return [
             f"ALTER TABLE {self._wrap_table(table)} "
@@ -279,7 +283,7 @@ class MySQLGrammar(Grammar):
         """MySQL spells it with an underscore."""
         return "AUTO_INCREMENT"
 
-    def _compile_auto_increment_column(self, column) -> str:  # noqa: ANN001
+    def _compile_auto_increment_column(self, column: "Column") -> str:
         """MySQL form: `BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY`.
 
         The keyword is `AUTO_INCREMENT` (underscore) — `AUTOINCREMENT` is a

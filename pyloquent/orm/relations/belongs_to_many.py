@@ -7,6 +7,7 @@ from pyloquent.orm.relations.relation import Relation, T
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
+    from pyloquent.query.builder import QueryBuilder
 
 
 class BelongsToMany(Relation[T]):
@@ -67,8 +68,8 @@ class BelongsToMany(Relation[T]):
         self.table = table or self._get_pivot_table_name()
         self.foreign_pivot_key = foreign_pivot_key or parent._get_foreign_key()
         self.related_pivot_key = related_pivot_key or related._get_foreign_key()
-        self.parent_key = parent_key or parent.__primary_key__
-        self.related_key = related_key or related.__primary_key__
+        self.parent_key = parent_key or parent._get_key_name()
+        self.related_key = related_key or related._get_key_name()
 
         # Pivot columns to select
         self._pivot_columns: List[str] = []
@@ -257,7 +258,7 @@ class BelongsToMany(Relation[T]):
         Returns:
             Dict with 'attached', 'detached', and 'updated' lists
         """
-        changes = {"attached": [], "detached": [], "updated": []}
+        changes: Dict[str, List[Any]] = {"attached": [], "detached": [], "updated": []}
 
         # Get current attached IDs
         current = await self._new_pivot_query().pluck(self.related_pivot_key)
@@ -288,7 +289,7 @@ class BelongsToMany(Relation[T]):
         Returns:
             Dict with 'attached' and 'detached' lists
         """
-        changes = {"attached": [], "detached": []}
+        changes: Dict[str, List[Any]] = {"attached": [], "detached": []}
 
         # Get current attached IDs
         current = await self._new_pivot_query().pluck(self.related_pivot_key)
@@ -320,7 +321,7 @@ class BelongsToMany(Relation[T]):
         """
         return await self._new_pivot_query().where(self.related_pivot_key, id).update(attributes)
 
-    def _new_pivot_query(self) -> "QueryBuilder":
+    def _new_pivot_query(self) -> "QueryBuilder[Any]":
         """Create a query builder for the pivot table.
 
         Returns:
@@ -329,7 +330,9 @@ class BelongsToMany(Relation[T]):
         from pyloquent.query.builder import QueryBuilder
 
         parent_query = self.parent._new_query()
-        query = QueryBuilder(parent_query.grammar, connection=parent_query.connection)
+        query: "QueryBuilder[Any]" = QueryBuilder(
+            parent_query.grammar, connection=parent_query.connection
+        )
         query = query.from_(self.table)
         query = query.where(self.foreign_pivot_key, getattr(self.parent, self.parent_key))
 

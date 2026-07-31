@@ -1,5 +1,7 @@
 """Custom exceptions for Pyloquent."""
 
+from typing import Any, List, Optional
+
 
 class PyloquentException(Exception):
     """Base exception for all Pyloquent errors."""
@@ -10,7 +12,7 @@ class PyloquentException(Exception):
 class QueryException(PyloquentException):
     """Exception raised for errors in SQL query execution."""
 
-    def __init__(self, message: str, sql: str = "", bindings: list = None):
+    def __init__(self, message: str, sql: str = "", bindings: Optional[List[Any]] = None) -> None:
         """Initialize the exception with query details.
 
         Args:
@@ -26,7 +28,7 @@ class QueryException(PyloquentException):
 class ModelNotFoundException(PyloquentException):
     """Exception raised when a model cannot be found."""
 
-    def __init__(self, model_class: type, identifier=None):
+    def __init__(self, model_class: type, identifier: Any = None) -> None:
         """Initialize the exception.
 
         Args:

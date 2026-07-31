@@ -1,9 +1,22 @@
 """Metaclass for Pyloquent models."""
 
 import re
-from typing import Any, Dict, List, Optional, Type, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Optional,
+    Tuple,
+    Type,
+    cast,
+)
 
 from pydantic._internal._model_construction import ModelMetaclass as PydanticModelMetaclass
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pyloquent.orm.model import Model
+    from pyloquent.query.builder import QueryBuilder
 
 
 class ModelMeta(PydanticModelMetaclass):
@@ -13,7 +26,13 @@ class ModelMeta(PydanticModelMetaclass):
     Pyloquent-specific metadata and query builder forwarding.
     """
 
-    def __new__(mcs, name: str, bases: tuple, namespace: Dict[str, Any], **kwargs) -> Type:
+    def __new__(
+        mcs,
+        name: str,
+        bases: Tuple[type, ...],
+        namespace: Dict[str, Any],
+        **kwargs: Any,
+    ) -> Type[Any]:
         """Create a new model class.
 
         Args:
@@ -75,13 +94,13 @@ class ModelMeta(PydanticModelMetaclass):
 
         # Auto-register STI discriminator scope
         if discriminator and discriminator_value is not None:
-            if not hasattr(cls, "_global_scopes"):
-                cls._global_scopes = {}
+            scopes: Dict[str, Callable[..., Any]] = getattr(cls, "_global_scopes", {})
             _disc_col = discriminator
             _disc_val = discriminator_value
-            cls._global_scopes[f"sti_{_disc_col}"] = (
+            scopes[f"sti_{_disc_col}"] = (
                 lambda q, col=_disc_col, val=_disc_val: q.where(col, val)
             )
+            setattr(cls, "_global_scopes", scopes)
 
         return cls
 
@@ -124,7 +143,7 @@ class ModelMeta(PydanticModelMetaclass):
             return word + "s"
 
     @property
-    def query(cls) -> "QueryBuilder":
+    def query(cls) -> "QueryBuilder[Any]":
         """Get a query builder instance for this model.
 
         Returns:
@@ -133,20 +152,23 @@ class ModelMeta(PydanticModelMetaclass):
         from pyloquent.query.builder import QueryBuilder
         from pyloquent.database.manager import get_manager
 
+        model_cls = cast("Type[Model]", cls)
+
         # Get connection from global manager
+        builder: "QueryBuilder[Any]"
         try:
             manager = get_manager()
-            conn = manager.connection(cls.__connection__)
+            conn = manager.connection(getattr(cls, "__connection__", None))
             grammar = conn.grammar
-            builder = QueryBuilder(grammar, connection=conn, model_class=cls)
+            builder = QueryBuilder(grammar, connection=conn, model_class=model_cls)
         except Exception:
             # Fallback to SQLite grammar without connection
             # (for SQL compilation testing)
             from pyloquent.grammars.sqlite_grammar import SQLiteGrammar
 
-            builder = QueryBuilder(SQLiteGrammar(), model_class=cls)
+            builder = QueryBuilder(SQLiteGrammar(), model_class=model_cls)
 
-        builder = builder.from_(cls.__table__)
+        builder = builder.from_(getattr(cls, "__table__"))
 
         # Apply class-level global scopes (e.g. from SoftDeletes.boot_soft_deletes)
         if hasattr(cls, "_global_scopes"):
@@ -166,7 +188,7 @@ class ModelMeta(PydanticModelMetaclass):
 
         return builder
 
-    def where(cls, column: str, operator: Any = None, value: Any = None) -> "QueryBuilder":  # pragma: no cover
+    def where(cls, column: str, operator: Any = None, value: Any = None) -> "QueryBuilder[Any]":  # pragma: no cover
         """Start a query with a where clause.
 
         Args:
@@ -242,7 +264,7 @@ class ModelMeta(PydanticModelMetaclass):
             query = query.where(key, value)
 
         # This needs to be async, return coroutine
-        async def _first_or_create():
+        async def _first_or_create() -> Any:
             existing = await query.first()
             if existing:
                 return existing
@@ -270,7 +292,7 @@ class ModelMeta(PydanticModelMetaclass):
         for key, value in attributes.items():
             query = query.where(key, value)
 
-        async def _update_or_create():
+        async def _update_or_create() -> Any:
             existing = await query.first()
             if existing:
                 # Update existing
@@ -285,7 +307,7 @@ class ModelMeta(PydanticModelMetaclass):
 
         return _update_or_create()
 
-    def with_(cls, *relations: str) -> "QueryBuilder":  # pragma: no cover
+    def with_(cls, *relations: str) -> "QueryBuilder[Any]":  # pragma: no cover
         """Eager load relations.
 
         Args:

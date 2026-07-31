@@ -46,6 +46,7 @@ class BelongsTo(Relation[T]):
 
     def add_constraints(self) -> None:
         """Add constraints: WHERE related.owner_key = parent.foreign_key."""
+        assert self._query is not None  # set by the ``query`` property before this call
         foreign_value = getattr(self.parent, self.foreign_key)
         self._query = self._query.where(self.owner_key, foreign_value)
 

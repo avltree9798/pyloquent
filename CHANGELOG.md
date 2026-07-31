@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-07-31
+
+This release pairs the pooled-driver transaction-atomicity fix with a
+project-wide typing pass: the entire `pyloquent` package now type-checks clean
+under `mypy --strict`, newly enforced in CI and pre-commit.
+
+### Fixed
+
+- **Transactions provided no atomicity on PostgreSQL and MySQL** — `Model.transaction()` / `ConnectionManager.transaction()` could silently leave partial writes committed after a mid-transaction failure. The pooled drivers acquired a *fresh* pooled connection per statement (`async with self._pool.acquire()`), so `begin_transaction` / `commit` / `rollback` ran against connections unrelated to the actual `INSERT`/`UPDATE`/`DELETE`s — nothing was ever rolled back as a unit. On MySQL this was worse: `BEGIN` was issued on a pooled connection that was then returned to the pool, leaking an open transaction onto a connection later handed to a different request. Transaction state was also a plain attribute on a `Connection` object shared across concurrent requests, so overlapping requests corrupted each other's state.
+
+### Changed
+
+- Transaction state is now scoped to the async context via `contextvars.ContextVar` on the base `Connection` (new `Connection.in_transaction()` helper). While a transaction is active, a single pooled connection is **pinned** for that context and every `execute` / `fetch_all` / `fetch_one` / `execute_many` on it routes to that connection, which is released back to the pool on `commit`/`rollback`. PostgreSQL uses a stack of asyncpg `Transaction` objects for native savepoint nesting; MySQL uses `conn.begin()` plus `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` for nesting and suppresses its per-statement autocommit while a transaction is open. `commit` is strict (raises if no transaction is active); `rollback` is lenient (no-op) so a failed commit is never masked. Concurrent tasks are guaranteed never to share a pinned connection.
+- **The whole `pyloquent` package is now `mypy --strict` clean** — 0 errors across all 66 source files (previously unchecked). This was a behaviour-preserving, type-only pass covering models, the metaclass, the query builder and expressions, all grammars, the schema builder, every relation class, collections, cache, migrations, factories, observers, the CLI and the pooled/D1 drivers. Key internal conventions established along the way: `Model.query` / `ModelMeta.query` resolve through a `TYPE_CHECKING`-only `QueryBuilder` import (removing the old shadowing classmethod); the `SoftDeletes` trait is modelled as a `Model` subclass under `TYPE_CHECKING`; and `_get_key_name()` is now a `@classmethod` returning `str`, used everywhere a single primary-key column name is needed (composite `__primary_key__` remains `ClassVar[Union[str, List[str]]]`). No runtime behaviour or emitted SQL changed.
+
+### Added
+
+- **`mypy --strict` is now enforced as a CI and pre-commit gate**, locking in the zero-error state above. A new `typecheck` job in `.github/workflows/test.yml` runs `mypy --strict --ignore-missing-imports -p pyloquent` against a pinned mypy `1.7.1`; the pre-commit `mypy` hook now runs over the whole package (`-p pyloquent`, `pass_filenames: false`) so local and CI results match exactly. `types-python-dateutil` was added to the `dev` extra.
+
+### Notes
+
+- Regression coverage added in `tests/unit/test_transactions_pooled.py` (10 tests) using in-process fake asyncpg/aiomysql pools, since neither driver is installed in CI. These cover connection pinning, all-or-nothing commit/rollback, savepoint nesting, cross-task isolation, and MySQL's no-per-statement-commit behaviour. Test suite now at **1181 passing**. The `mysql_connection.py` / `postgres_connection.py` drivers remain outside the coverage gate (they require live external services), consistent with the existing `omit` list.
+- The typing pass is purely internal: no public signatures were removed or narrowed in a breaking way, and the 100% test-coverage gate is unchanged. `TYPE_CHECKING` import blocks added during the pass carry `# pragma: no cover`, matching the repository convention. Final state: **1181 passing, 5 skipped**, 100% coverage, 0 `mypy --strict` errors.
+
 ## [0.3.19] - 2026-06-30
 
 ### Fixed

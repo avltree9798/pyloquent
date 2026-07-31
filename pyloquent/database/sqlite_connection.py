@@ -42,7 +42,7 @@ class SQLiteConnection(Connection):
         self._isolation_level = config.get("isolation_level", None)
         self._journal_mode = config.get("journal_mode", None)
         self._foreign_keys = config.get("foreign_keys", True)
-        self._connection = None
+        self._connection: Any = None
         self._in_transaction = False
 
     async def connect(self) -> None:

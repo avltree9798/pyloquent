@@ -31,7 +31,7 @@ Example::
     sql_expr = User.full_name  # RawExpression("first_name || ' ' || last_name")
 """
 
-from typing import Any, Callable, Generic, Optional, Type, TypeVar, overload
+from typing import Any, Callable, Generic, Optional, Type, TypeVar, Union, overload
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -58,7 +58,9 @@ class hybrid_property(Generic[T, R]):
         self._expr: Optional[Callable[[Type[T]], Any]] = None
         self.__doc__ = fget.__doc__
 
-    def expression(self, expr: Callable[[Type[T]], Any]) -> "hybrid_property[T, R]":
+    def expression(
+        self, expr: Union[Callable[[Type[T]], Any], "classmethod[Any, Any, Any]"]
+    ) -> "hybrid_property[T, R]":
         """Register a class-level SQL expression factory.
 
         The decorated callable receives the *class* (not an instance) and should
@@ -81,7 +83,7 @@ class hybrid_property(Generic[T, R]):
         """
         # Accept either a regular function or a classmethod descriptor
         if isinstance(expr, classmethod):
-            self._expr = expr.__func__  # type: ignore[union-attr]
+            self._expr = expr.__func__
         else:
             self._expr = expr
         return self
@@ -107,7 +109,7 @@ class hybrid_property(Generic[T, R]):
         """
         if obj is None:
             # Class-level access
-            if self._expr is not None:
+            if self._expr is not None and objtype is not None:
                 return self._expr(objtype)
             return self  # Return the descriptor itself as fallback
         return self._fget(obj)

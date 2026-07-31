@@ -3,13 +3,16 @@
 import json
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from pyloquent.migrations.creator import MigrationCreator
 from pyloquent.migrations.runner import MigrationRunner
 
+if TYPE_CHECKING:
+    from pyloquent.database.manager import ConnectionManager
 
-def _import_model(path: str):
+
+def _import_model(path: str) -> Any:
     """Import a model class from a dotted or colon-separated path.
 
     Accepts ``package.module.ClassName`` or ``package.module:ClassName``.
@@ -45,11 +48,12 @@ class Command(ABC):
     """Base class for CLI commands."""
 
     @abstractmethod
-    async def handle(self, **kwargs) -> None:
+    async def handle(self, *args: Any, **kwargs: Any) -> None:
         """Handle the command.
 
         Args:
-            **kwargs: Command arguments
+            *args: Positional command arguments
+            **kwargs: Keyword command arguments
         """
         pass
 
@@ -195,7 +199,7 @@ class DatabaseCommand(Command):
         self.migrations_path = migrations_path
         self.config_path = config_path
 
-    async def _get_manager(self):
+    async def _get_manager(self) -> "ConnectionManager":
         """Build and connect a ConnectionManager from config or environment.
 
         The schema builder resolves its connection through a
@@ -237,7 +241,8 @@ class DatabaseCommand(Command):
 
         # Try JSON
         try:
-            return json.loads(content)
+            data: Dict[str, Any] = json.loads(content)
+            return data
         except json.JSONDecodeError:
             pass
 
@@ -250,7 +255,8 @@ class DatabaseCommand(Command):
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 if hasattr(module, "DATABASE"):
-                    return module.DATABASE
+                    database: Dict[str, Any] = module.DATABASE
+                    return database
 
         return None
 

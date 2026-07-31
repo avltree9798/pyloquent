@@ -1,10 +1,12 @@
 """Base grammar class for SQL compilation."""
 
 from abc import ABC
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.query.builder import QueryBuilder
+    from pyloquent.schema.blueprint import Blueprint
+    from pyloquent.schema.column import Column, ForeignKey, Index
 
 
 class Grammar(ABC):
@@ -49,11 +51,11 @@ class Grammar(ABC):
         "offset",
     ]
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the grammar."""
         self._table_prefix = ""
 
-    def compile_select(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def compile_select(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile a SELECT query.
 
         Args:
@@ -128,7 +130,9 @@ class Grammar(ABC):
 
         return " ".join(sql_parts), bindings
 
-    def compile_insert(self, query: "QueryBuilder", values: dict | list) -> Tuple[str, List[Any]]:
+    def compile_insert(
+        self, query: "QueryBuilder[Any]", values: Union[Dict[str, Any], List[Dict[str, Any]]]
+    ) -> Tuple[str, List[Any]]:
         """Compile an INSERT query.
 
         Args:
@@ -167,7 +171,7 @@ class Grammar(ABC):
         return sql, bindings
 
     def compile_insert_get_id(
-        self, query: "QueryBuilder", values: dict, sequence: str = "id"
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any], sequence: str = "id"
     ) -> Tuple[str, List[Any]]:
         """Compile an INSERT query that returns the inserted ID.
 
@@ -182,7 +186,9 @@ class Grammar(ABC):
         sql, bindings = self.compile_insert(query, values)
         return sql, bindings
 
-    def compile_update(self, query: "QueryBuilder", values: dict) -> Tuple[str, List[Any]]:
+    def compile_update(
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any]
+    ) -> Tuple[str, List[Any]]:
         """Compile an UPDATE query.
 
         Args:
@@ -213,7 +219,7 @@ class Grammar(ABC):
 
         return " ".join(sql_parts), bindings
 
-    def compile_delete(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def compile_delete(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile a DELETE query.
 
         Args:
@@ -235,7 +241,7 @@ class Grammar(ABC):
 
         return " ".join(sql_parts), bindings
 
-    def _compile_columns(self, query: "QueryBuilder") -> str:
+    def _compile_columns(self, query: "QueryBuilder[Any]") -> str:
         """Compile the SELECT columns clause.
 
         Args:
@@ -264,7 +270,7 @@ class Grammar(ABC):
 
         return f"{select} {', '.join(columns)}"
 
-    def _compile_select_keyword(self, query: "QueryBuilder") -> str:
+    def _compile_select_keyword(self, query: "QueryBuilder[Any]") -> str:
         """Compile the ``SELECT`` keyword and any distinct modifier.
 
         Split out from :meth:`_compile_columns` so that dialects which vary
@@ -281,7 +287,7 @@ class Grammar(ABC):
             return "SELECT DISTINCT"
         return "SELECT"
 
-    def _compile_from(self, query: "QueryBuilder") -> str:
+    def _compile_from(self, query: "QueryBuilder[Any]") -> str:
         """Compile the FROM clause.
 
         Args:
@@ -292,7 +298,7 @@ class Grammar(ABC):
         """
         return f"FROM {self._wrap_table(query._table)}"
 
-    def _compile_ctes(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_ctes(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile WITH (Common Table Expression) clauses.
 
         Args:
@@ -366,7 +372,7 @@ class Grammar(ABC):
             expr = f"{expr} AS {self._wrap_column(alias)}"
         return expr, []
 
-    def _compile_joins(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_joins(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile the JOIN clauses.
 
         Args:
@@ -448,7 +454,7 @@ class Grammar(ABC):
                 return "not like"
         return operator
 
-    def _compile_wheres(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_wheres(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile the WHERE clauses.
 
         Args:
@@ -506,10 +512,12 @@ class Grammar(ABC):
                 column = self._wrap_column(where.column)
                 sql_parts.append(f"{prefix}{column} IS NOT NULL")
             elif where.type == "exists":
+                assert where.query is not None
                 sub_sql, sub_bindings = self.compile_select(where.query)
                 sql_parts.append(f"{prefix}EXISTS ({sub_sql})")
                 bindings.extend(sub_bindings)
             elif where.type == "not_exists":
+                assert where.query is not None
                 sub_sql, sub_bindings = self.compile_select(where.query)
                 sql_parts.append(f"{prefix}NOT EXISTS ({sub_sql})")
                 bindings.extend(sub_bindings)
@@ -520,6 +528,7 @@ class Grammar(ABC):
             else:
                 # Basic where clause
                 column = self._wrap_column(where.column)
+                assert where.operator is not None
                 operator = self._compile_operator(where.operator)
                 placeholder = self._parameter(where.value)
                 sql_parts.append(f"{prefix}{column} {operator} {placeholder}")
@@ -538,12 +547,12 @@ class Grammar(ABC):
         """
         from pyloquent.query.builder import QueryBuilder
 
-        nested_query = QueryBuilder(self)
+        nested_query: "QueryBuilder[Any]" = QueryBuilder(self)
         nested_query._wheres = where.query._wheres
         nested_query._bindings = where.query._bindings
         return self._compile_wheres(nested_query)
 
-    def _compile_groups(self, query: "QueryBuilder") -> str:
+    def _compile_groups(self, query: "QueryBuilder[Any]") -> str:
         """Compile the GROUP BY clause.
 
         Args:
@@ -555,7 +564,7 @@ class Grammar(ABC):
         columns = [self._wrap_column(col) for col in query._groups]
         return f"GROUP BY {', '.join(columns)}"
 
-    def _compile_havings(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_havings(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile the HAVING clauses.
 
         Args:
@@ -579,7 +588,7 @@ class Grammar(ABC):
 
         return "HAVING " + "".join(sql_parts), bindings
 
-    def _compile_orders(self, query: "QueryBuilder") -> str:
+    def _compile_orders(self, query: "QueryBuilder[Any]") -> str:
         """Compile the ORDER BY clause.
 
         Supports both `OrderClause` (column-and-direction) and
@@ -605,7 +614,7 @@ class Grammar(ABC):
 
         return f"ORDER BY {', '.join(orders)}"
 
-    def _compile_limit(self, query: "QueryBuilder") -> str:
+    def _compile_limit(self, query: "QueryBuilder[Any]") -> str:
         """Compile the LIMIT clause.
 
         Args:
@@ -616,7 +625,7 @@ class Grammar(ABC):
         """
         return f"LIMIT {query._limit}"
 
-    def _compile_offset(self, query: "QueryBuilder") -> str:
+    def _compile_offset(self, query: "QueryBuilder[Any]") -> str:
         """Compile the OFFSET clause.
 
         Args:
@@ -627,7 +636,7 @@ class Grammar(ABC):
         """
         return f"OFFSET {query._offset}"
 
-    def _compile_aggregate(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_aggregate(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile an aggregate query (COUNT, MAX, MIN, etc.).
 
         Args:
@@ -637,6 +646,7 @@ class Grammar(ABC):
             Tuple of (SQL string, bindings list)
         """
         aggregate = query._aggregate_data
+        assert aggregate is not None
         func = aggregate.function.upper()
         column = self._wrap_column(aggregate.column)
 
@@ -655,7 +665,7 @@ class Grammar(ABC):
 
         return " ".join(sql_parts), bindings
 
-    def _compile_exists(self, query: "QueryBuilder") -> Tuple[str, List[Any]]:
+    def _compile_exists(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
         """Compile an EXISTS query.
 
         Args:
@@ -667,15 +677,17 @@ class Grammar(ABC):
         sql, bindings = self.compile_select(query)
         return f"SELECT EXISTS({sql}) AS exists", bindings
 
-    def _wrap_table(self, table: str) -> str:
+    def _wrap_table(self, table: Optional[str]) -> str:
         """Wrap a table name with proper delimiters.
 
         Args:
-            table: The table name
+            table: The table name (must be set — a query without a table
+                cannot be compiled)
 
         Returns:
             Wrapped table name
         """
+        assert table is not None, "cannot compile a query without a table"
         if "." in table:
             # Handle schema.table format
             parts = table.split(".")
@@ -726,7 +738,7 @@ class Grammar(ABC):
         return "?"  # pragma: no cover
 
     def compile_increment(
-        self, query: "QueryBuilder", column: str, amount: Any, extra: Dict[str, Any]
+        self, query: "QueryBuilder[Any]", column: str, amount: Any, extra: Dict[str, Any]
     ) -> Tuple[str, List[Any]]:
         """Compile an atomic increment UPDATE query.
 
@@ -754,7 +766,7 @@ class Grammar(ABC):
         return " ".join(sql_parts), bindings
 
     def compile_insert_or_ignore(
-        self, query: "QueryBuilder", values: List[Dict[str, Any]]
+        self, query: "QueryBuilder[Any]", values: List[Dict[str, Any]]
     ) -> Tuple[str, List[Any]]:
         """Compile an INSERT OR IGNORE query.
 
@@ -771,7 +783,7 @@ class Grammar(ABC):
 
     def compile_upsert(
         self,
-        query: "QueryBuilder",
+        query: "QueryBuilder[Any]",
         values: List[Dict[str, Any]],
         unique_by: List[str],
         update_columns: List[str],
@@ -796,7 +808,7 @@ class Grammar(ABC):
         sql = f"{sql} ON CONFLICT ({conflict_cols}) DO UPDATE SET {updates}"
         return sql, bindings
 
-    def _compile_lock(self, query: "QueryBuilder") -> str:
+    def _compile_lock(self, query: "QueryBuilder[Any]") -> str:
         """Compile a row locking clause.
 
         Args:
@@ -1182,9 +1194,11 @@ class Grammar(ABC):
             sql_parts.append("NULL")
 
         # Default. An unset fluent modifier reads back as a callable proxy
-        # rather than a concrete value, so we explicitly skip those.
-        if column.default is not None and not callable(column.default):
-            sql_parts.append(f"DEFAULT {self._compile_default_value(column.default)}")
+        # rather than a concrete value, so we explicitly skip those. The
+        # descriptor yields either that proxy or a concrete value, hence Any.
+        default: Any = column.default
+        if default is not None and not callable(default):
+            sql_parts.append(f"DEFAULT {self._compile_default_value(default)}")
 
         # Inline PRIMARY KEY (single-column PKs only; composite PKs are
         # emitted as a separate constraint by the caller).

@@ -1,7 +1,9 @@
 """Base model class for Pyloquent ORM."""
 
 from typing import (
+    TYPE_CHECKING,
     Any,
+    Callable,
     ClassVar,
     Dict,
     List,
@@ -9,6 +11,7 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    cast,
     get_type_hints,
 )
 
@@ -24,6 +27,19 @@ from pyloquent.exceptions import MassAssignmentException, ModelNotFoundException
 from pyloquent.orm.collection import Collection
 from pyloquent.orm.model_meta import ModelMeta
 from pyloquent.query.builder import QueryBuilder, _UNSET
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pyloquent.orm.relations.belongs_to import BelongsTo
+    from pyloquent.orm.relations.belongs_to_many import BelongsToMany
+    from pyloquent.orm.relations.has_many import HasMany
+    from pyloquent.orm.relations.has_many_through import HasManyThrough
+    from pyloquent.orm.relations.has_one import HasOne
+    from pyloquent.orm.relations.has_one_through import HasOneThrough
+    from pyloquent.orm.relations.morph_many import MorphMany
+    from pyloquent.orm.relations.morph_one import MorphOne
+    from pyloquent.orm.relations.morph_to import MorphTo
+    from pyloquent.orm.relations.morph_to_many import MorphToMany
+    from pyloquent.orm.relations.morphed_by_many import MorphedByMany
 
 T = TypeVar("T", bound="Model")
 
@@ -81,6 +97,11 @@ class Model(BaseModel, metaclass=ModelMeta):
 
     # Event dispatcher reference (class-level)
     _dispatcher: ClassVar[Optional[Any]] = None
+
+    # Global query scopes, registered per-class at runtime (e.g. by SoftDeletes
+    # or STI).  Declared without a default so each subclass gets its own dict via
+    # the ``hasattr`` guard in ``ModelMeta``/``add_global_scope`` (no shared state).
+    _global_scopes: ClassVar[Dict[str, Callable[..., Any]]]
 
     # ========================================================================
     # Instance State (private)
@@ -167,9 +188,8 @@ class Model(BaseModel, metaclass=ModelMeta):
         # Insert and get ID
         query = self._new_query()
         pk = self.__class__.__primary_key__
-        is_composite = isinstance(pk, list)
 
-        if is_composite:
+        if isinstance(pk, list):
             # For composite PKs, just insert — no auto-increment ID retrieval
             await query.insert(attributes)
             id = None
@@ -190,7 +210,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         # Mark as existing and set original
         self._exists = True
         self._original = attributes.copy()
-        if not is_composite and id is not None:
+        if not isinstance(pk, list) and id is not None:
             self._original[pk] = id
 
         # Fire created event
@@ -231,8 +251,8 @@ class Model(BaseModel, metaclass=ModelMeta):
         # round-trips a dict through a `json`-cast column would crash with
         # `type 'dict' is not supported` from the database driver. See
         # `tests/integration/test_json_cast_save.py`.
-        for key in list(dirty.keys()):
-            dirty[key] = self._set_cast_attribute(key, dirty[key])
+        for cast_key in list(dirty.keys()):
+            dirty[cast_key] = self._set_cast_attribute(cast_key, dirty[cast_key])
 
         # Update — handles both single and composite primary keys
         query = self._new_query()
@@ -268,10 +288,14 @@ class Model(BaseModel, metaclass=ModelMeta):
         if not self._exists:
             return False
 
-        # Delegate to SoftDeletes if the trait is in use
+        # Delegate to SoftDeletes if the trait is in use. The ``__soft_deletes__``
+        # guard guarantees this instance mixes in SoftDeletes at runtime, but that
+        # is not expressible in the static type of ``self`` (a plain ``Model``),
+        # hence the cast.
         if getattr(self.__class__, "__soft_deletes__", False):
             from pyloquent.traits.soft_deletes import SoftDeletes
-            return await SoftDeletes.delete(self)
+
+            return await SoftDeletes.delete(cast(SoftDeletes, self))
 
         # Fire deleting event (abort if returns False)
         if await self._fire_event("deleting") is False:
@@ -371,19 +395,6 @@ class Model(BaseModel, metaclass=ModelMeta):
     # ========================================================================
 
     @classmethod
-    def query(cls: Type[T]) -> QueryBuilder[T]:  # pragma: no cover
-        """Get a query builder for this model.
-
-        Returns:
-            QueryBuilder instance
-        """
-        # This is overridden by ModelMeta, but provide fallback
-        from pyloquent.grammars.sqlite_grammar import SQLiteGrammar
-
-        builder = QueryBuilder(SQLiteGrammar(), model_class=cls)
-        return builder.from_(cls.__table__ or cls._get_default_table_name())
-
-    @classmethod
     def _get_default_table_name(cls) -> str:
         """Get the default table name for this model."""
         import re
@@ -400,7 +411,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         else:
             return snake_case + "s"
 
-    def _new_query(self) -> "QueryBuilder[T]":
+    def _new_query(self: T) -> "QueryBuilder[T]":
         """Create a new query builder instance for this model.
 
         Returns:
@@ -420,7 +431,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         second_key: Optional[str] = None,
         local_key: Optional[str] = None,
         second_local_key: Optional[str] = None,
-    ) -> "HasOneThrough":
+    ) -> "HasOneThrough[Any]":
         """Define a has-one-through relationship.
 
         Args:
@@ -440,9 +451,9 @@ class Model(BaseModel, metaclass=ModelMeta):
         if second_key is None:
             second_key = through._get_foreign_key()
         if local_key is None:
-            local_key = self.__primary_key__
+            local_key = self._get_key_name()
         if second_local_key is None:
-            second_local_key = through.__primary_key__
+            second_local_key = through._get_key_name()
         return HasOneThrough(self, related, through, first_key, second_key, local_key, second_local_key)
 
     def has_many_through(
@@ -453,7 +464,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         second_key: Optional[str] = None,
         local_key: Optional[str] = None,
         second_local_key: Optional[str] = None,
-    ) -> "HasManyThrough":
+    ) -> "HasManyThrough[Any]":
         """Define a has-many-through relationship.
 
         Args:
@@ -473,9 +484,9 @@ class Model(BaseModel, metaclass=ModelMeta):
         if second_key is None:
             second_key = through._get_foreign_key()
         if local_key is None:
-            local_key = self.__primary_key__
+            local_key = self._get_key_name()
         if second_local_key is None:
-            second_local_key = through.__primary_key__
+            second_local_key = through._get_key_name()
         return HasManyThrough(self, related, through, first_key, second_key, local_key, second_local_key)
 
     def morph_to_many(
@@ -487,7 +498,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         related_pivot_key: Optional[str] = None,
         parent_key: Optional[str] = None,
         related_key: Optional[str] = None,
-    ) -> "MorphToMany":
+    ) -> "MorphToMany[Any]":
         """Define a polymorphic many-to-many relationship.
 
         Args:
@@ -518,7 +529,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         related_pivot_key: Optional[str] = None,
         parent_key: Optional[str] = None,
         related_key: Optional[str] = None,
-    ) -> "MorphedByMany":
+    ) -> "MorphedByMany[Any]":
         """Define the inverse of a polymorphic many-to-many relationship.
 
         Args:
@@ -545,7 +556,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         related: Type["Model"],
         foreign_key: Optional[str] = None,
         local_key: Optional[str] = None,
-    ) -> "HasMany":
+    ) -> "HasMany[Any]":
         """Define a has-many relationship.
 
         Args:
@@ -562,7 +573,7 @@ class Model(BaseModel, metaclass=ModelMeta):
             foreign_key = self._get_foreign_key()
 
         if local_key is None:
-            local_key = self.__primary_key__
+            local_key = self._get_key_name()
 
         return HasMany(self, related, foreign_key, local_key)
 
@@ -571,7 +582,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         related: Type["Model"],
         foreign_key: Optional[str] = None,
         local_key: Optional[str] = None,
-    ) -> "HasOne":
+    ) -> "HasOne[Any]":
         """Define a has-one relationship.
 
         Args:
@@ -588,7 +599,7 @@ class Model(BaseModel, metaclass=ModelMeta):
             foreign_key = self._get_foreign_key()
 
         if local_key is None:
-            local_key = self.__primary_key__
+            local_key = self._get_key_name()
 
         return HasOne(self, related, foreign_key, local_key)
 
@@ -597,7 +608,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         related: Type["Model"],
         foreign_key: Optional[str] = None,
         owner_key: Optional[str] = None,
-    ) -> "BelongsTo":
+    ) -> "BelongsTo[Any]":
         """Define a belongs-to relationship.
 
         Args:
@@ -615,7 +626,7 @@ class Model(BaseModel, metaclass=ModelMeta):
             foreign_key = related._get_foreign_key()
 
         if owner_key is None:
-            owner_key = related.__primary_key__
+            owner_key = related._get_key_name()
 
         return BelongsTo(self, related, foreign_key, owner_key)
 
@@ -625,7 +636,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         table: Optional[str] = None,
         foreign_key: Optional[str] = None,
         related_key: Optional[str] = None,
-    ) -> "BelongsToMany":
+    ) -> "BelongsToMany[Any]":
         """Define a many-to-many relationship.
 
         Args:
@@ -659,7 +670,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         type_column: Optional[str] = None,
         id_column: Optional[str] = None,
         owner_key: Optional[str] = None,
-    ) -> "MorphTo":
+    ) -> "MorphTo[Any]":
         """Define a polymorphic inverse relationship.
 
         Args:
@@ -682,7 +693,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         type_column: Optional[str] = None,
         id_column: Optional[str] = None,
         local_key: Optional[str] = None,
-    ) -> "MorphOne":
+    ) -> "MorphOne[Any]":
         """Define a polymorphic one-to-one relationship.
 
         Args:
@@ -706,7 +717,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         type_column: Optional[str] = None,
         id_column: Optional[str] = None,
         local_key: Optional[str] = None,
-    ) -> "MorphMany":
+    ) -> "MorphMany[Any]":
         """Define a polymorphic one-to-many relationship.
 
         Args:
@@ -938,13 +949,19 @@ class Model(BaseModel, metaclass=ModelMeta):
             return {col: getattr(self, col, None) for col in pk}
         return getattr(self, pk, None)
 
-    def _get_key_name(self) -> str:
+    @classmethod
+    def _get_key_name(cls) -> str:
         """Get the primary key column name.
+
+        Works on both instances and model classes.  For composite primary keys
+        the first column name is returned; composite keys are otherwise handled
+        explicitly by the callers that support them.
 
         Returns:
             Primary key name
         """
-        return self.__primary_key__
+        pk = cls.__primary_key__
+        return pk[0] if isinstance(pk, list) else pk
 
     def _set_key(self, value: Any) -> None:
         """Set the primary key value.
@@ -952,7 +969,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         Args:
             value: Primary key value
         """
-        setattr(self, self.__primary_key__, value)
+        setattr(self, self._get_key_name(), value)
 
     # ========================================================================
     # Mass Assignment Protection
@@ -979,7 +996,9 @@ class Model(BaseModel, metaclass=ModelMeta):
     # ========================================================================
 
     @model_serializer(mode="wrap")
-    def _pyloquent_serialise(self, handler: SerializerFunctionWrapHandler):
+    def _pyloquent_serialise(  # type: ignore[no-untyped-def]  # return intentionally unannotated (see Note)
+        self, handler: SerializerFunctionWrapHandler
+    ):
         """Apply Pyloquent's serialisation rules through Pydantic's core.
 
         Honours ``__hidden__``, ``__visible__``, ``__appends__`` and the
@@ -1034,7 +1053,7 @@ class Model(BaseModel, metaclass=ModelMeta):
 
         return data
 
-    def to_dict(self, **kwargs) -> Dict[str, Any]:
+    def to_dict(self, **kwargs: Any) -> Dict[str, Any]:
         """Convert model to dictionary.
 
         Respects __hidden__, __visible__, __appends__, and instance overrides.
@@ -1055,7 +1074,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         """
         return self.to_dict()
 
-    def model_dump(self, **kwargs) -> Dict[str, Any]:
+    def model_dump(self, **kwargs: Any) -> Dict[str, Any]:
         """Dump the model as a dictionary, honouring hidden fields.
 
         The hiding/visibility/appends logic is applied by the registered
@@ -1068,7 +1087,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         """
         return super().model_dump(**kwargs)
 
-    def json(self, **kwargs) -> str:
+    def json(self, **kwargs: Any) -> str:
         """Convert model to JSON string.
 
         Returns:
@@ -1129,10 +1148,13 @@ class Model(BaseModel, metaclass=ModelMeta):
     def get_key_name(self) -> str:
         """Get the primary key column name.
 
+        For composite primary keys the first column name is returned.
+
         Returns:
             Primary key name
         """
-        return self.__primary_key__
+        pk = self.__primary_key__
+        return pk[0] if isinstance(pk, list) else pk
 
     async def update(self: T, attributes: Dict[str, Any]) -> T:
         """Fill and save the model in one call.
@@ -1157,7 +1179,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         Returns:
             Self with updated value
         """
-        query = self._new_query().where(self.__primary_key__, self._get_key())
+        query = self._new_query().where(self._get_key_name(), self._get_key())
         await query.increment(column, amount, extra)
         current = getattr(self, column, 0)
         setattr(self, column, current + amount)
@@ -1192,7 +1214,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         now = datetime.now()
         if "updated_at" in self.__class__.model_fields:
             setattr(self, "updated_at", now)
-            query = self._new_query().where(self.__primary_key__, self._get_key())
+            query = self._new_query().where(self._get_key_name(), self._get_key())
             await query.update({"updated_at": now})
             self._original["updated_at"] = now
         return True
@@ -1209,7 +1231,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         """
         await self._fire_event("replicating")
         exclude = set(except_ or [])
-        exclude.add(self.__primary_key__)
+        exclude.add(self._get_key_name())
         attributes = {k: v for k, v in self._get_attributes().items() if k not in exclude}
         if overrides:
             attributes.update(overrides)
@@ -1285,7 +1307,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         return cls.query.where(column, operator, value)
 
     @classmethod
-    def where_in(cls: Type[T], column: str, values: list) -> "QueryBuilder[T]":
+    def where_in(cls: Type[T], column: str, values: List[Any]) -> "QueryBuilder[T]":
         """Start a query with a where_in clause.
 
         Args:
@@ -1415,7 +1437,7 @@ class Model(BaseModel, metaclass=ModelMeta):
             Coroutine that resolves to model
         """
 
-        async def _first_or_create():
+        async def _first_or_create() -> Any:
             query = cls.query
             for key, value in attributes.items():
                 query = query.where(key, value)
@@ -1444,7 +1466,7 @@ class Model(BaseModel, metaclass=ModelMeta):
             Coroutine that resolves to model
         """
 
-        async def _update_or_create():
+        async def _update_or_create() -> Any:
             query = cls.query
             for key, value in attributes.items():
                 query = query.where(key, value)
@@ -1484,7 +1506,7 @@ class Model(BaseModel, metaclass=ModelMeta):
     @classmethod
     def find_many(cls: Type[T], ids: List[Any]) -> Any:
         """Find multiple records by primary key."""
-        return cls.query.where_in(cls.__primary_key__, ids).get()
+        return cls.query.where_in(cls._get_key_name(), ids).get()
 
     @classmethod
     def destroy(cls: Type[T], *ids: Any) -> Any:
@@ -1496,15 +1518,15 @@ class Model(BaseModel, metaclass=ModelMeta):
         Returns:
             Coroutine that resolves to number of deleted rows
         """
-        async def _destroy():
+        async def _destroy() -> Any:
             id_list = list(ids[0]) if len(ids) == 1 and isinstance(ids[0], (list, tuple)) else list(ids)
-            return await cls.query.where_in(cls.__primary_key__, id_list).delete()
+            return await cls.query.where_in(cls._get_key_name(), id_list).delete()
         return _destroy()
 
     @classmethod
     def truncate(cls: Type[T]) -> Any:
         """Truncate the model's table."""
-        async def _truncate():
+        async def _truncate() -> Any:
             return await cls.query.delete_all()
         return _truncate()
 
@@ -1559,17 +1581,17 @@ class Model(BaseModel, metaclass=ModelMeta):
         return cls.query.distinct()
 
     @classmethod
-    def join(cls: Type[T], table: str, first: str, operator: Any = None, second: str = None) -> "QueryBuilder[T]":
+    def join(cls: Type[T], table: str, first: str, operator: Any = None, second: Optional[str] = None) -> "QueryBuilder[T]":
         """Start a query with a JOIN."""
         return cls.query.join(table, first, operator, second)
 
     @classmethod
-    def left_join(cls: Type[T], table: str, first: str, operator: Any = None, second: str = None) -> "QueryBuilder[T]":
+    def left_join(cls: Type[T], table: str, first: str, operator: Any = None, second: Optional[str] = None) -> "QueryBuilder[T]":
         """Start a query with a LEFT JOIN."""
         return cls.query.left_join(table, first, operator, second)
 
     @classmethod
-    def right_join(cls: Type[T], table: str, first: str, operator: Any = None, second: str = None) -> "QueryBuilder[T]":
+    def right_join(cls: Type[T], table: str, first: str, operator: Any = None, second: Optional[str] = None) -> "QueryBuilder[T]":
         """Start a query with a RIGHT JOIN."""
         return cls.query.right_join(table, first, operator, second)
 
@@ -1614,7 +1636,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         return cls.query.where_raw(sql, bindings)
 
     @classmethod
-    def where_column(cls: Type[T], first: str, operator: Any = None, second: str = None) -> "QueryBuilder[T]":
+    def where_column(cls: Type[T], first: str, operator: Any = None, second: Optional[str] = None) -> "QueryBuilder[T]":
         """Start a query comparing two columns."""
         return cls.query.where_column(first, operator, second)
 
@@ -1671,7 +1693,7 @@ class Model(BaseModel, metaclass=ModelMeta):
     @classmethod
     def first_or_new(cls: Type[T], attributes: Dict[str, Any], values: Optional[Dict[str, Any]] = None) -> Any:
         """Find first matching record or return a new (unsaved) instance."""
-        async def _first_or_new():
+        async def _first_or_new() -> Any:
             query = cls.query
             for key, value in attributes.items():
                 query = query.where(key, value)

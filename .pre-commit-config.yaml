@@ -23,4 +23,7 @@ repos:
         additional_dependencies:
           - pydantic>=2.0.0
           - types-python-dateutil
-        args: [--strict, --ignore-missing-imports]
+        # Check the package as a whole (module mode) rather than per changed
+        # file, so results match CI's `mypy --strict -p pyloquent` exactly.
+        args: [--strict, --ignore-missing-imports, -p, pyloquent]
+        pass_filenames: false

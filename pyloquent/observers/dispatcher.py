@@ -1,7 +1,7 @@
 """Event dispatcher for model events."""
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
@@ -23,11 +23,11 @@ class EventDispatcher:
         dispatcher.listen('saved', log_changes)
     """
 
-    _listeners: Dict[str, List[Callable]] = {}
-    _model_listeners: Dict[Type, Dict[str, List[Callable]]] = {}
+    _listeners: Dict[str, List[Callable[..., Any]]] = {}
+    _model_listeners: Dict[Type[Any], Dict[str, List[Callable[..., Any]]]] = {}
 
     @classmethod
-    def listen(cls, event: str, callback: Callable) -> None:
+    def listen(cls, event: str, callback: Callable[..., Any]) -> None:
         """Register an event listener globally.
 
         Args:
@@ -39,7 +39,9 @@ class EventDispatcher:
         cls._listeners[event].append(callback)
 
     @classmethod
-    def listen_for_model(cls, model_class: Type["Model"], event: str, callback: Callable) -> None:
+    def listen_for_model(
+        cls, model_class: Type["Model"], event: str, callback: Callable[..., Any]
+    ) -> None:
         """Register an event listener for a specific model class.
 
         Args:
@@ -103,7 +105,7 @@ class EventDispatcher:
         cls._listeners.pop(event, None)
 
     @classmethod
-    def forget_model(cls, model_class: Type["Model"], event: str = None) -> None:
+    def forget_model(cls, model_class: Type["Model"], event: Optional[str] = None) -> None:
         """Remove listeners for a model.
 
         Args:

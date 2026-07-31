@@ -9,14 +9,17 @@ from typing import (
     Iterator,
     List,
     Optional,
+    SupportsIndex,
+    Tuple,
     TypeVar,
     Union,
+    overload,
 )
 
 T = TypeVar("T")
 
 
-class Collection(UserList, Generic[T]):
+class Collection(UserList[T], Generic[T]):
     """Enhanced list for model collections with Eloquent-style helpers.
 
     This class extends UserList to provide convenient methods for working
@@ -111,7 +114,7 @@ class Collection(UserList, Generic[T]):
                 return item.get(key)
             return getattr(item, key, None)
 
-        operators = {
+        operators: Dict[str, Callable[[Any, Any], bool]] = {
             "=": lambda a, b: a == b,
             "==": lambda a, b: a == b,
             "!=": lambda a, b: a != b,
@@ -167,72 +170,6 @@ class Collection(UserList, Generic[T]):
         """
         return Collection([item for item in self.data if callback(item)])
 
-    def unique(self, key: Optional[str] = None) -> "Collection[T]":  # pragma: no cover
-        """Get unique items from the collection.
-
-        Args:
-            key: Optional attribute to use for uniqueness
-
-        Returns:
-            New collection with unique items
-        """
-        seen = set()
-        result = []
-
-        for item in self.data:
-            if key:
-                if isinstance(item, dict):
-                    value = item.get(key)
-                else:
-                    value = getattr(item, key, None)
-            else:
-                value = item
-
-            # Convert to something hashable
-            try:
-                hashable_value = tuple(value) if isinstance(value, (list, dict)) else value
-            except TypeError:
-                hashable_value = str(value)
-
-            if hashable_value not in seen:
-                seen.add(hashable_value)
-                result.append(item)
-
-        return Collection(result)
-
-    # ========================================================================
-    # Sorting
-    # ========================================================================
-
-    def sort_by(self, key: str, reverse: bool = False) -> "Collection[T]":  # pragma: no cover
-        """Sort the collection by a key.
-
-        Args:
-            key: Attribute/column name to sort by
-            reverse: Whether to sort in descending order
-
-        Returns:
-            New sorted collection
-        """
-
-        def _get_key(item: T) -> Any:
-            if isinstance(item, dict):
-                return item.get(key)
-            return getattr(item, key, None)
-
-        return Collection(sorted(self.data, key=_get_key, reverse=reverse))
-
-    def sort_by_desc(self, key: str) -> "Collection[T]":  # pragma: no cover
-        """Sort the collection by a key in descending order.
-
-        Args:
-            key: Attribute/column name to sort by
-
-        Returns:
-            New sorted collection
-        """
-        return self.sort_by(key, reverse=True)
-
     # ========================================================================
     # Transformation
     # ========================================================================
@@ -254,24 +191,6 @@ class Collection(UserList, Generic[T]):
                 result.append(getattr(item, key, None))
         return result
 
-    def key_by(self, key: str) -> Dict[Any, T]:  # pragma: no cover
-        """Create a dictionary keyed by a specific attribute.
-
-        Args:
-            key: Attribute/column name to use as key
-
-        Returns:
-            Dictionary with items keyed by the specified attribute
-        """
-        result = {}
-        for item in self.data:
-            if isinstance(item, dict):
-                k = item.get(key)
-            else:
-                k = getattr(item, key, None)
-            result[k] = item
-        return result
-
     def map(self, callback: Callable[[T], Any]) -> "Collection[Any]":
         """Transform each item using a callback.
 
@@ -287,8 +206,14 @@ class Collection(UserList, Generic[T]):
     # Aggregates
     # ========================================================================
 
-    def count(self) -> int:
+    def count(self) -> int:  # type: ignore[override]
         """Get the number of items in the collection.
+
+        Note:
+            This deliberately overrides ``UserList.count(value)`` / ``Sequence.count(value)``
+            with a nullary signature that returns the element count (Laravel-style
+            semantics). The incompatible signature is intentional and cannot be
+            reconciled with the supertype without changing the public API.
 
         Returns:
             Item count
@@ -325,7 +250,7 @@ class Collection(UserList, Generic[T]):
         values = [v for v in values if v is not None]
         if not values:
             return 0.0
-        return sum(values) / len(values)
+        return float(sum(values) / len(values))
 
     def max(self, key: str) -> Any:
         """Get the maximum value of a specific key.
@@ -509,13 +434,7 @@ class Collection(UserList, Generic[T]):
 
     def duplicates(self, key: Optional[str] = None) -> "Collection[T]":
         """Return items that appear more than once."""
-        from collections import Counter
         if key is None:
-            counts: Dict[Any, int] = {}
-            result = []
-            for item in self.data:
-                k = id(item)
-                counts[k] = counts.get(k, 0) + 1
             return Collection([x for x in self.data if self.data.count(x) > 1])
         seen: Dict[Any, int] = {}
         for item in self.data:
@@ -545,16 +464,17 @@ class Collection(UserList, Generic[T]):
         """Concatenate iterables onto the collection."""
         return self.merge(*iterables)
 
-    def zip(self, *iterables: Any) -> "Collection[tuple]":
+    def zip(self, *iterables: Any) -> "Collection[Tuple[Any, ...]]":
         """Zip the collection with other iterables."""
         return Collection(list(zip(self.data, *iterables)))
 
     def collapse(self) -> "Collection[Any]":
         """Flatten a collection of lists into a single collection."""
-        result = []
+        result: List[Any] = []
         for item in self.data:
             if hasattr(item, "__iter__") and not isinstance(item, (str, bytes, dict)):
-                result.extend(item)
+                entries: Any = item
+                result.extend(entries)
             else:
                 result.append(item)
         return Collection(result)
@@ -568,7 +488,7 @@ class Collection(UserList, Generic[T]):
         Returns:
             Flattened collection
         """
-        def _flatten(items: list, current_depth: int) -> list:
+        def _flatten(items: List[Any], current_depth: int) -> List[Any]:
             result = []
             for item in items:
                 if hasattr(item, "__iter__") and not isinstance(item, (str, bytes, dict)):
@@ -585,7 +505,7 @@ class Collection(UserList, Generic[T]):
     # Grouping / Splitting
     # ========================================================================
 
-    def group_by(self, key: Union[str, Callable]) -> Dict[Any, "Collection[T]"]:
+    def group_by(self, key: Union[str, Callable[..., Any]]) -> Dict[Any, "Collection[T]"]:
         """Group items by a key or callback.
 
         Args:
@@ -594,7 +514,7 @@ class Collection(UserList, Generic[T]):
         Returns:
             Dictionary mapping group keys to Collections
         """
-        result: Dict[Any, list] = {}
+        result: Dict[Any, List[T]] = {}
         for item in self.data:
             if callable(key):
                 k = key(item)
@@ -616,7 +536,8 @@ class Collection(UserList, Generic[T]):
         Returns:
             Tuple of (matching, non-matching) Collections
         """
-        truthy, falsy = [], []
+        truthy: List[T] = []
+        falsy: List[T] = []
         for item in self.data:
             (truthy if callback(item) else falsy).append(item)
         return Collection(truthy), Collection(falsy)
@@ -636,7 +557,7 @@ class Collection(UserList, Generic[T]):
             for i in range(0, len(self.data), size)
         ])
 
-    def splice(self, index: int, delete: Optional[int] = None, replacement: Optional[list] = None) -> "Collection[T]":
+    def splice(self, index: int, delete: Optional[int] = None, replacement: Optional[List[T]] = None) -> "Collection[T]":
         """Remove and return a slice, optionally replacing it.
 
         Args:
@@ -677,7 +598,7 @@ class Collection(UserList, Generic[T]):
                 result.append(val)
         return Collection(result)
 
-    def map_with_keys(self, callback: Callable[[T], tuple]) -> Dict[Any, Any]:
+    def map_with_keys(self, callback: Callable[[T], Tuple[Any, Any]]) -> Dict[Any, Any]:
         """Map items to a dictionary using callback returning (key, value) tuples.
 
         Args:
@@ -703,7 +624,7 @@ class Collection(UserList, Generic[T]):
         """
         return Collection([cls(item) for item in self.data])
 
-    def key_by(self, key: Union[str, Callable]) -> Dict[Any, T]:
+    def key_by(self, key: Union[str, Callable[..., Any]]) -> Dict[Any, T]:
         """Key collection items by a given attribute or callback.
 
         Args:
@@ -722,7 +643,7 @@ class Collection(UserList, Generic[T]):
     # Reduction
     # ========================================================================
 
-    def reduce(self, callback: Callable, initial: Any = None) -> Any:
+    def reduce(self, callback: Callable[..., Any], initial: Any = None) -> Any:
         """Reduce the collection to a single value.
 
         Args:
@@ -864,8 +785,15 @@ class Collection(UserList, Generic[T]):
             self.data.insert(0, item)
         return self
 
-    def pop(self) -> Optional[T]:
-        """Remove and return the last item."""
+    def pop(self) -> Optional[T]:  # type: ignore[override]
+        """Remove and return the last item.
+
+        Note:
+            This intentionally returns ``None`` (rather than raising) on an empty
+            collection, so the return type is deliberately wider (``Optional[T]``)
+            than ``UserList.pop`` / ``MutableSequence.pop`` (``T``). The Liskov
+            deviation is by design and cannot be avoided without changing behaviour.
+        """
         return self.data.pop() if self.data else None
 
     def shift(self) -> Optional[T]:
@@ -937,10 +865,11 @@ class Collection(UserList, Generic[T]):
         """
         result = []
         for item in self.data:
-            if hasattr(item, "to_dict"):
-                result.append(item.to_dict())
-            elif hasattr(item, "to_array"):
-                result.append(item.to_array())
+            candidate: Any = item
+            if hasattr(candidate, "to_dict"):
+                result.append(candidate.to_dict())
+            elif hasattr(candidate, "to_array"):
+                result.append(candidate.to_array())
             else:
                 result.append(item)
         return result
@@ -985,7 +914,8 @@ class Collection(UserList, Generic[T]):
             if isinstance(item, dict):
                 result.append({k: v for k, v in item.items() if k not in keys})
             else:
-                d = item.to_dict() if hasattr(item, "to_dict") else vars(item)
+                candidate: Any = item
+                d = candidate.to_dict() if hasattr(candidate, "to_dict") else vars(item)
                 result.append({k: v for k, v in d.items() if k not in keys})
         return Collection(result)
 
@@ -1049,7 +979,9 @@ class Collection(UserList, Generic[T]):
             result.append(item)
         return Collection(result)
 
-    def sort_by(self, key: Union[str, Callable], descending: bool = False) -> "Collection[T]":
+    def sort_by(
+        self, key: Union[str, Callable[..., Any]], descending: bool = False
+    ) -> "Collection[T]":
         """Sort by a key attribute or callback.
 
         Args:
@@ -1068,7 +1000,7 @@ class Collection(UserList, Generic[T]):
 
         return Collection(sorted(self.data, key=sort_key, reverse=descending))
 
-    def sort_by_desc(self, key: Union[str, Callable]) -> "Collection[T]":
+    def sort_by_desc(self, key: Union[str, Callable[..., Any]]) -> "Collection[T]":
         """Sort by key in descending order."""
         return self.sort_by(key, descending=True)
 
@@ -1116,12 +1048,17 @@ class Collection(UserList, Generic[T]):
         """Get the count of items."""
         return len(self.data)
 
-    def __getitem__(self, index: Union[int, slice]) -> Union[T, "Collection[T]"]:
+    @overload
+    def __getitem__(self, index: SupportsIndex) -> T: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> "Collection[T]": ...
+
+    def __getitem__(self, index: Union[SupportsIndex, slice]) -> Union[T, "Collection[T]"]:
         """Get item(s) by index."""
-        result = self.data[index]
         if isinstance(index, slice):
-            return Collection(result)
-        return result
+            return Collection(self.data[index])
+        return self.data[index]
 
     def __repr__(self) -> str:
         """Get string representation."""

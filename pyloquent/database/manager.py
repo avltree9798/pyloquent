@@ -1,10 +1,14 @@
 """Connection manager for handling multiple database connections."""
 
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Dict, Optional
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Optional, Type
 
 from pyloquent.database.connection import Connection
 from pyloquent.exceptions import PyloquentException
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pyloquent.query.builder import QueryBuilder
 
 
 class ConnectionManager:
@@ -29,7 +33,7 @@ class ConnectionManager:
             await manager.disconnect()
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the connection manager."""
         self._configs: Dict[str, Dict[str, Any]] = {}
         self._connections: Dict[str, Connection] = {}
@@ -183,7 +187,7 @@ class ConnectionManager:
             await conn.rollback()
             raise
 
-    def table(self, name: str, connection: Optional[str] = None) -> "QueryBuilder":
+    def table(self, name: str, connection: Optional[str] = None) -> "QueryBuilder[Any]":
         """Start a query builder for a table.
 
         Args:
@@ -195,7 +199,7 @@ class ConnectionManager:
         """
         return self.connection(connection).table(name)
 
-    def lifespan(self):
+    def lifespan(self) -> "ConnectionManager":
         """Get an async context manager for FastAPI lifespan events.
 
         Returns:
@@ -227,12 +231,17 @@ class ConnectionManager:
         """Alias for :meth:`disconnect` with no arguments — closes every connection."""
         await self.disconnect()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "ConnectionManager":
         """Async context manager entry - connect to all databases."""
         await self.connect()
         return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
         """Async context manager exit - disconnect from all databases."""
         await self.disconnect()
 

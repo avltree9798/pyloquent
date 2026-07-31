@@ -1,5 +1,6 @@
 """MySQL database connection using aiomysql."""
 
+import inspect
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from pyloquent.database.connection import Connection
@@ -40,7 +41,7 @@ class MySQLConnection(Connection):
         self._autocommit = config.get("autocommit", False)
         self._min_size = config.get("min_size", 1)
         self._max_size = config.get("max_size", 10)
-        self._pool = None
+        self._pool: Any = None
 
     async def connect(self) -> None:
         """Establish MySQL connection pool.
@@ -127,6 +128,17 @@ class MySQLConnection(Connection):
             converted_sql = sql.replace("?", "%s")
             converted_bindings = self._convert_bindings(bindings)
 
+            state = self._active_transaction.get()
+            if state is not None:
+                # Inside a transaction: run on the pinned connection and DO NOT
+                # commit — the enclosing transaction controls durability.
+                conn = state["conn"]
+                async with conn.cursor() as cur:
+                    await cur.execute(converted_sql, converted_bindings)
+                    if converted_sql.strip().upper().startswith("INSERT"):
+                        return cur.lastrowid
+                    return cur.rowcount
+
             async with self._pool.acquire() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(converted_sql, converted_bindings)
@@ -163,6 +175,14 @@ class MySQLConnection(Connection):
             converted_bindings = self._convert_bindings(bindings)
 
             import aiomysql
+
+            state = self._active_transaction.get()
+            if state is not None:
+                async with state["conn"].cursor(aiomysql.DictCursor) as cur:
+                    await cur.execute(converted_sql, converted_bindings)
+                    rows = await cur.fetchall()
+                    return [dict(row) for row in rows] if rows else []
+
             async with self._pool.acquire() as conn:
                 async with conn.cursor(aiomysql.DictCursor) as cur:
                     await cur.execute(converted_sql, converted_bindings)
@@ -192,6 +212,14 @@ class MySQLConnection(Connection):
             converted_bindings = self._convert_bindings(bindings)
 
             import aiomysql
+
+            state = self._active_transaction.get()
+            if state is not None:
+                async with state["conn"].cursor(aiomysql.DictCursor) as cur:
+                    await cur.execute(converted_sql, converted_bindings)
+                    row = await cur.fetchone()
+                    return dict(row) if row else None
+
             async with self._pool.acquire() as conn:
                 async with conn.cursor(aiomysql.DictCursor) as cur:
                     await cur.execute(converted_sql, converted_bindings)
@@ -210,26 +238,77 @@ class MySQLConnection(Connection):
 
         return MySQLGrammar()
 
+    async def _release(self, conn: Any) -> None:
+        """Return a pooled connection, awaiting the release if the pool is async."""
+        if self._pool is None:
+            return
+        result = self._pool.release(conn)
+        if inspect.isawaitable(result):
+            await result
+
     async def begin_transaction(self) -> None:
-        """Begin a transaction."""
+        """Begin a transaction (or a nested savepoint).
+
+        Acquires a single connection from the pool and pins it in the current
+        async context, then issues ``BEGIN`` on it.  Every subsequent
+        ``execute``/``fetch_*`` in the same context runs on that connection and
+        does **not** auto-commit.  Nested calls create a ``SAVEPOINT`` instead.
+
+        Raises:
+            QueryException: If the connection is not established.
+        """
         if not self._pool:
             raise QueryException("Not connected to database")
 
-        async with self._pool.acquire() as conn:
+        state = self._active_transaction.get()
+        if state is None:
+            conn = await self._pool.acquire()
             await conn.begin()
+            self._active_transaction.set({"conn": conn, "depth": 1})
+        else:
+            depth = state["depth"] + 1
+            state["depth"] = depth
+            async with state["conn"].cursor() as cur:
+                await cur.execute(f"SAVEPOINT pyloquent_sp{depth}")
 
     async def commit(self) -> None:
-        """Commit current transaction."""
-        if not self._pool:
-            raise QueryException("Not connected to database")
+        """Commit the current transaction (or release the current savepoint).
 
-        async with self._pool.acquire() as conn:
-            await conn.commit()
+        Raises:
+            QueryException: If there is no active transaction.
+        """
+        state = self._active_transaction.get()
+        if state is None:
+            raise QueryException("No active transaction to commit")
+
+        if state["depth"] > 1:
+            async with state["conn"].cursor() as cur:
+                await cur.execute(f"RELEASE SAVEPOINT pyloquent_sp{state['depth']}")
+            state["depth"] -= 1
+        else:
+            try:
+                await state["conn"].commit()
+            finally:
+                await self._release(state["conn"])
+                self._active_transaction.set(None)
 
     async def rollback(self) -> None:
-        """Rollback current transaction."""
-        if not self._pool:
-            raise QueryException("Not connected to database")
+        """Roll back the current transaction (or the current savepoint).
 
-        async with self._pool.acquire() as conn:
-            await conn.rollback()
+        Lenient by design: a no-op when no transaction is active, so a failed
+        commit followed by a rollback does not mask the original error.
+        """
+        state = self._active_transaction.get()
+        if state is None:
+            return
+
+        if state["depth"] > 1:
+            async with state["conn"].cursor() as cur:
+                await cur.execute(f"ROLLBACK TO SAVEPOINT pyloquent_sp{state['depth']}")
+            state["depth"] -= 1
+        else:
+            try:
+                await state["conn"].rollback()
+            finally:
+                await self._release(state["conn"])
+                self._active_transaction.set(None)

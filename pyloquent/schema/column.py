@@ -1,7 +1,10 @@
 """Column definition for schema builder."""
 
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
+
+if TYPE_CHECKING:
+    from pyloquent.grammars.grammar import Grammar
 
 
 # Sentinel meaning "enable this flag" when a boolean modifier is called with
@@ -37,10 +40,10 @@ class _FluentValue:
         return bool(self._default)
 
     def __eq__(self, other: Any) -> bool:
-        return self._default == other
+        return bool(self._default == other)
 
     def __ne__(self, other: Any) -> bool:
-        return self._default != other
+        return bool(self._default != other)
 
     def __hash__(self) -> int:
         return hash(self._default)
@@ -73,7 +76,12 @@ class _FluentDescriptor:
     def __set_name__(self, owner: type, name: str) -> None:
         self._name = name
 
-    def __get__(self, instance: Optional["Column"], owner: Optional[type] = None):
+    def __get__(self, instance: Optional["Column"], owner: Optional[type] = None) -> Any:
+        # Non-data descriptor: on the class returns the descriptor itself, on an
+        # instance returns a :class:`_FluentValue` proxy. The runtime type of a
+        # read therefore varies (proxy when unset, concrete value once set via
+        # ``setattr``/assignment), so the return is annotated ``Any`` — a precise
+        # type would wrongly assert the attribute is always the callable proxy.
         if instance is None:
             return self
         return _FluentValue(instance, self._name, self._default, self._flag)

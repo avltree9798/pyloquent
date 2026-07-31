@@ -1,6 +1,6 @@
 """Has-Many-Through relation implementation."""
 
-from typing import TYPE_CHECKING, Any, Type
+from typing import TYPE_CHECKING, Any, Dict, Type, cast
 
 from pyloquent.orm.collection import Collection
 from pyloquent.orm.relations.relation import Relation, T
@@ -73,7 +73,7 @@ class HasManyThrough(Relation[T]):
         """
         return await self.query.get()
 
-    async def create(self, attributes: dict) -> T:
+    async def create(self, attributes: Dict[str, Any]) -> T:
         """Create a related model via the through model.
 
         Args:
@@ -86,4 +86,4 @@ class HasManyThrough(Relation[T]):
             self.first_key: getattr(self.parent, self.local_key)
         })
         attributes[self.second_key] = getattr(through_instance, self.second_local_key)
-        return await self.related.create(attributes)
+        return cast(T, await self.related.create(attributes))

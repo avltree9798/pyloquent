@@ -1,18 +1,19 @@
 """SQLite grammar implementation."""
 
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pyloquent.grammars.grammar import Grammar
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.query.builder import QueryBuilder
+    from pyloquent.schema.column import Column
 
 
 class SQLiteGrammar(Grammar):
     """Grammar for SQLite database."""
 
     def compile_insert_get_id(
-        self, query: "QueryBuilder", values: dict, sequence: str = "id"
+        self, query: "QueryBuilder[Any]", values: Dict[str, Any], sequence: str = "id"
     ) -> Tuple[str, List[Any]]:
         """Compile an INSERT query that returns the inserted ID.
 
@@ -53,11 +54,11 @@ class SQLiteGrammar(Grammar):
         """
         return "?"
 
-    def _compile_lock(self, query: "QueryBuilder") -> str:
+    def _compile_lock(self, query: "QueryBuilder[Any]") -> str:
         """SQLite does not support row locking — return empty string."""
         return ""
 
-    def _compile_column_type(self, column) -> str:  # noqa: ANN001
+    def _compile_column_type(self, column: "Column") -> str:
         """SQLite has no native ``ENUM`` / ``SET`` type.
 
         The MySQL-style ``ENUM('a','b')`` / ``SET('a','b')`` the base map emits
@@ -72,7 +73,7 @@ class SQLiteGrammar(Grammar):
             return "TEXT"
         return super()._compile_column_type(column)
 
-    def _compile_auto_increment_column(self, column) -> str:  # noqa: ANN001
+    def _compile_auto_increment_column(self, column: "Column") -> str:
         """SQLite's only valid auto-increment form is:
 
             "id" INTEGER PRIMARY KEY AUTOINCREMENT
@@ -87,8 +88,8 @@ class SQLiteGrammar(Grammar):
 
     def compile_upsert(
         self,
-        query: "QueryBuilder",
-        values: List[dict],
+        query: "QueryBuilder[Any]",
+        values: List[Dict[str, Any]],
         unique_by: List[str],
         update_columns: List[str],
     ) -> Tuple[str, List[Any]]:
@@ -100,7 +101,7 @@ class SQLiteGrammar(Grammar):
         return Grammar.compile_upsert(self, query, values, unique_by, update_columns)
 
     def compile_insert_or_ignore(
-        self, query: "QueryBuilder", values: List[dict]
+        self, query: "QueryBuilder[Any]", values: List[Dict[str, Any]]
     ) -> Tuple[str, List[Any]]:
         """SQLite uses INSERT OR IGNORE INTO syntax."""
         sql, bindings = self.compile_insert(query, values)

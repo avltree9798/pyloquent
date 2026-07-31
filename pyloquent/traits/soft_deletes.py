@@ -1,16 +1,23 @@
 """Soft deletes trait for models."""
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Type, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, ClassVar, List, Optional, Type, TypeVar
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
     from pyloquent.query.builder import QueryBuilder
 
-T = TypeVar("T", bound="Model")
+    # For type-checking only, treat the trait as a Model subclass so mypy knows
+    # about the host model's members (``_new_query``, ``__primary_key__``,
+    # ``query`` and friends).  At runtime this is a plain ``object`` mixin.
+    _SoftDeletesBase = Model
+else:
+    _SoftDeletesBase = object
+
+T = TypeVar("T", bound="SoftDeletes")
 
 
-class SoftDeletes:
+class SoftDeletes(_SoftDeletesBase):
     """Trait for soft delete functionality.
 
     Models using this trait will not be permanently deleted. Instead,
@@ -74,7 +81,7 @@ class SoftDeletes:
         now = datetime.now()
         setattr(self, self.__deleted_at_column__, now)
 
-        query = self._new_query_without_scope().where(self.__primary_key__, self._get_key())
+        query = self._new_query_without_scope().where(self._get_key_name(), self._get_key())
         await query.update({self.__deleted_at_column__: now})
 
         if hasattr(self, "_fire_event"):
@@ -96,7 +103,7 @@ class SoftDeletes:
         if key is None:
             return False
 
-        query = self._new_query_without_scope().where(self.__primary_key__, key)
+        query = self._new_query_without_scope().where(self._get_key_name(), key)
         await query.delete()
 
         self._exists = False
@@ -122,7 +129,7 @@ class SoftDeletes:
 
         setattr(self, self.__deleted_at_column__, None)
 
-        query = self._new_query_without_scope().where(self.__primary_key__, self._get_key())
+        query = self._new_query_without_scope().where(self._get_key_name(), self._get_key())
         await query.update({self.__deleted_at_column__: None})
 
         if hasattr(self, "_fire_event"):
@@ -180,41 +187,41 @@ class SoftDeletes:
         )
 
     @classmethod
-    def restore_trashed(cls: Type[T], ids: Optional[List[Any]] = None) -> int:
+    def restore_trashed(cls: Type[T], ids: Optional[List[Any]] = None) -> Awaitable[int]:
         """Restore multiple soft-deleted models.
 
         Args:
             ids: Optional list of IDs to restore (all if None)
 
         Returns:
-            Number of restored models
+            Awaitable resolving to the number of restored models
         """
         query = cls.only_trashed()
 
         if ids is not None:
-            query = query.where_in(cls.__primary_key__, ids)
+            query = query.where_in(cls._get_key_name(), ids)
 
-        async def _restore():
+        async def _restore() -> int:
             return await query.update({cls.__deleted_at_column__: None})
 
         return _restore()
 
     @classmethod
-    def force_delete_trashed(cls: Type[T], ids: Optional[List[Any]] = None) -> int:
+    def force_delete_trashed(cls: Type[T], ids: Optional[List[Any]] = None) -> Awaitable[int]:
         """Permanently delete soft-deleted models.
 
         Args:
             ids: Optional list of IDs to delete (all if None)
 
         Returns:
-            Number of deleted models
+            Awaitable resolving to the number of deleted models
         """
         query = cls.only_trashed()
 
         if ids is not None:
-            query = query.where_in(cls.__primary_key__, ids)
+            query = query.where_in(cls._get_key_name(), ids)
 
-        async def _delete():
+        async def _delete() -> int:
             return await query.delete()
 
         return _delete()
@@ -239,7 +246,7 @@ class SoftDeletes:
         )
 
     @classmethod
-    def add_global_scope(cls: Type[T], name: str, callback: callable) -> None:
+    def add_global_scope(cls: Type[T], name: str, callback: Callable[..., Any]) -> None:
         """Add a global scope to the model.
 
         Args:

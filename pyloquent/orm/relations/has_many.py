@@ -1,6 +1,6 @@
 """Has-Many relation implementation."""
 
-from typing import TYPE_CHECKING, Any, Dict, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Type, cast
 
 from pyloquent.orm.collection import Collection
 from pyloquent.orm.relations.relation import Relation, T
@@ -46,6 +46,7 @@ class HasMany(Relation[T]):
 
     def add_constraints(self) -> None:
         """Add constraints: WHERE foreign_key = parent.local_key."""
+        assert self._query is not None  # set by the ``query`` property before this call
         local_value = getattr(self.parent, self.local_key)
         self._query = self._query.where(self.foreign_key, local_value)
 
@@ -70,7 +71,7 @@ class HasMany(Relation[T]):
         attributes[self.foreign_key] = getattr(self.parent, self.local_key)
 
         # Create the model
-        return await self.related.create(attributes)
+        return cast(T, await self.related.create(attributes))
 
     async def save(self, model: T) -> T:
         """Save an existing model with the foreign key set.
@@ -101,7 +102,7 @@ class HasMany(Relation[T]):
             saved.append(await self.save(model))
         return Collection(saved)
 
-    async def create_many(self, attributes_list: list) -> Collection[T]:
+    async def create_many(self, attributes_list: List[Any]) -> Collection[T]:
         """Create multiple related models.
 
         Args:
@@ -124,9 +125,9 @@ class HasMany(Relation[T]):
         Returns:
             Coroutine that resolves to model or None
         """
-        return self.query.where(self.related.__primary_key__, id).first()
+        return self.query.where(self.related._get_key_name(), id).first()
 
-    def find_many(self, ids: list) -> Any:
+    def find_many(self, ids: List[Any]) -> Any:
         """Find multiple related models by ID.
 
         Args:
@@ -135,7 +136,7 @@ class HasMany(Relation[T]):
         Returns:
             Coroutine that resolves to Collection
         """
-        return self.query.where_in(self.related.__primary_key__, ids).get()
+        return self.query.where_in(self.related._get_key_name(), ids).get()
 
     async def delete(self) -> int:
         """Delete all related models.

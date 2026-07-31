@@ -1,6 +1,6 @@
 """Model observer base class."""
 
-from typing import TYPE_CHECKING, Any, Callable, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, Type
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
@@ -83,7 +83,7 @@ class ModelObserver:
         """Handle retrieved event (after model is fetched from DB)."""
         pass
 
-    def _get_callbacks(self) -> dict:
+    def _get_callbacks(self) -> Dict[str, Callable[..., Any]]:
         """Get all callback methods.
 
         Returns:
@@ -105,7 +105,7 @@ class ModelObserver:
             "retrieved",
         ]
 
-        callbacks = {}
+        callbacks: Dict[str, Callable[..., Any]] = {}
         for event in events:
             if hasattr(self, event):
                 method = getattr(self, event)
@@ -115,7 +115,7 @@ class ModelObserver:
         return callbacks
 
 
-def observes(*events: str) -> Callable:
+def observes(*events: str) -> Callable[..., Any]:
     """Decorator to mark a method as an observer for specific events.
 
     This is useful when you want to use a single method for multiple events
@@ -137,8 +137,10 @@ def observes(*events: str) -> Callable:
         Decorator function
     """
 
-    def decorator(func: Callable) -> Callable:
-        func._observes_events = events
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        # Attach the observed events to the function object for later discovery.
+        func_any: Any = func
+        func_any._observes_events = events
         return func
 
     return decorator

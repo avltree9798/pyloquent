@@ -1,11 +1,13 @@
 """Base database connection class."""
 
+import contextvars
 import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.grammars.grammar import Grammar
+    from pyloquent.query.builder import QueryBuilder
 
 
 class Connection(ABC):
@@ -43,6 +45,19 @@ class Connection(ABC):
         self._reconnect_on_error: bool = bool(config.get("reconnect_on_error", False))
         self._connected_at: Optional[float] = None
         self._pinging: bool = False  # re-entry guard for ensure_connected → ping → fetch_one
+        # Per-connection, per-async-context transaction state.
+        #
+        # A single ``Connection`` object is shared by every request that uses
+        # this named connection, so transaction state MUST be scoped to the
+        # current async context — never stored as a plain attribute — otherwise
+        # a transaction opened by one request would leak into unrelated
+        # concurrent requests.  Pooled drivers (PostgreSQL/MySQL) store the
+        # pinned pool connection here for the duration of a transaction so that
+        # every statement in the block runs on that one connection and commits
+        # or rolls back atomically.  ``None`` means "no active transaction".
+        self._active_transaction: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar(
+            f"pyloquent_txn_{id(self)}", default=None
+        )
 
     @property
     def grammar(self) -> "Grammar":
@@ -227,7 +242,7 @@ class Connection(ABC):
         """
         await self.execute("ROLLBACK")  # pragma: no cover
 
-    def table(self, name: str) -> "QueryBuilder":
+    def table(self, name: str) -> "QueryBuilder[Any]":
         """Start a query builder for a table.
 
         Args:
@@ -247,3 +262,16 @@ class Connection(ABC):
             True if connected
         """
         return self._connected
+
+    def in_transaction(self) -> bool:
+        """Return whether an explicit transaction is active in the current async context.
+
+        This is scoped to the current :mod:`contextvars` context, so it is
+        ``True`` only inside the ``async with manager.transaction()`` block that
+        opened the transaction — concurrent requests sharing this connection are
+        unaffected.
+
+        Returns:
+            ``True`` if a transaction is currently pinned for this context.
+        """
+        return self._active_transaction.get() is not None
