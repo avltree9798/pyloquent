@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-07-31
+
+### Fixed
+
+- **`Blueprint.primary(...)` silently produced a non-unique index instead of a primary key — on every dialect.** `_compile_index` only honoured `Index.unique` and ignored `Index.primary`, so `table.primary("id")` / `table.primary(["a", "b"])` compiled to a plain `CREATE INDEX` (e.g. `CREATE INDEX "t_pkey" ON "t" ("id")`). The table had **no** primary key and duplicate rows were insertable with no error. Primary keys are now emitted inline as `PRIMARY KEY (...)` inside `CREATE TABLE` on all dialects (single-column and composite).
+- **`Blueprint.foreign(...)` emitted invalid SQL on SQLite and Cloudflare D1.** Foreign keys fell through to the base `_compile_foreign_key`, which hard-codes `ALTER TABLE ... ADD CONSTRAINT ...` — a form SQLite does not support **at all** (it fails with `near "CONSTRAINT": syntax error`). Any migration declaring a foreign key aborted. This is the documented API (`DOCUMENTATION.md`, `SKILL.md`) failing on a documented target (D1). SQLite/D1 now fold the constraint into the `CREATE TABLE` body as an inline `FOREIGN KEY (...) REFERENCES ...` clause. Affects `sqlite`, `d1` and `d1_binding` (all three use `SQLiteGrammar`).
+
+### Changed
+
+- `Grammar.compile_create_table` now distinguishes table-level constraints that must live inside `CREATE TABLE (...)`. A new overridable hook `_create_table_foreign_keys_inline()` (returns `False` on the base, `True` on `SQLiteGrammar`) selects inline foreign keys for SQLite/D1 while MySQL/PostgreSQL keep the valid `ALTER TABLE ... ADD CONSTRAINT` form. Two helpers were extracted — `_compile_primary_key_clause()` (inline `PRIMARY KEY (...)`, all dialects) and `_compile_foreign_key_inline()` (the shared `FOREIGN KEY (...) REFERENCES ...` fragment, now also composed by the ALTER-based `_compile_foreign_key()`). No change to MySQL/PostgreSQL output.
+
+### Notes
+
+- Verified end-to-end against a real in-memory SQLite database (`tests/unit/test_grammar_create_table.py`): the generated DDL is accepted, the primary key rejects duplicate rows, dangling foreign keys are rejected, and `ON DELETE CASCADE` actually cascades — enforcement, not just text. For Cloudflare D1 this makes `ON DELETE CASCADE` (e.g. tenant/dependent-row purge) provable at the database rather than best-effort application `DELETE`s.
+
 ## [0.4.0] - 2026-07-31
 
 This release pairs the pooled-driver transaction-atomicity fix with a

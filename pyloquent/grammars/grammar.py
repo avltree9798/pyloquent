@@ -839,7 +839,22 @@ class Grammar(ABC):
         """
         columns_sql = self._compile_columns_create(blueprint)
 
-        sql = f"CREATE TABLE {self._wrap_table(blueprint.table)} ({columns_sql})"
+        # Table-level constraints that must live *inside* ``CREATE TABLE (...)``.
+        # The explicit/composite PRIMARY KEY is emitted inline on every dialect
+        # (a bare ``primary=True`` index is a primary key, never a plain index).
+        # Foreign keys are emitted inline only on dialects that cannot add them
+        # afterwards — SQLite/D1 have no ``ALTER TABLE ... ADD CONSTRAINT`` (see
+        # ``_create_table_foreign_keys_inline``).
+        inline_constraints: List[str] = []
+        primary_key = self._compile_primary_key_clause(blueprint)
+        if primary_key:
+            inline_constraints.append(primary_key)
+        if self._create_table_foreign_keys_inline():
+            for fk in blueprint.foreign_keys:
+                inline_constraints.append(self._compile_foreign_key_inline(fk))
+
+        body = ", ".join([columns_sql, *inline_constraints])
+        sql = f"CREATE TABLE {self._wrap_table(blueprint.table)} ({body})"
         sql += self._compile_create_table_options(blueprint)
 
         statements = [sql]
@@ -871,18 +886,62 @@ class Grammar(ABC):
                     )
                 )
 
-        # Add index statements
+        # Add index statements. A ``primary=True`` index is the table's primary
+        # key and was emitted inline above — never as a plain ``CREATE INDEX``.
         for index in blueprint.indexes:
+            if index.primary:
+                continue
             statements.append(self._compile_index(blueprint.table, index))
 
-        # Add foreign key statements
-        for fk in blueprint.foreign_keys:
-            statements.append(self._compile_foreign_key(blueprint.table, fk))
+        # Add foreign key statements as separate ``ALTER TABLE`` commands — only
+        # on dialects that did not fold them into the CREATE TABLE body above.
+        if not self._create_table_foreign_keys_inline():
+            for fk in blueprint.foreign_keys:
+                statements.append(self._compile_foreign_key(blueprint.table, fk))
 
         # Dialect-specific trailing statements (e.g. PostgreSQL COMMENT ON TABLE)
         statements.extend(self._compile_post_create_statements(blueprint))
 
         return statements
+
+    def _compile_primary_key_clause(self, blueprint: "Blueprint") -> Optional[str]:
+        """Compile an inline ``PRIMARY KEY (...)`` clause for CREATE TABLE.
+
+        Collects the columns of any ``primary=True`` index recorded on the
+        blueprint (i.e. via ``blueprint.primary(...)``) into a single
+        table-level primary-key constraint. Returns ``None`` when no such
+        index is present — single-column ``.primary()`` column modifiers and
+        auto-increment columns emit their own inline ``PRIMARY KEY`` in
+        :meth:`_compile_column` / :meth:`_compile_auto_increment_column`.
+
+        Args:
+            blueprint: Table blueprint.
+
+        Returns:
+            The ``PRIMARY KEY (...)`` clause, or ``None``.
+        """
+        pk_columns: List[str] = []
+        for index in blueprint.indexes:
+            if index.primary:
+                pk_columns.extend(index.columns)
+        if not pk_columns:
+            return None
+        columns = ", ".join(self._wrap_column(col) for col in pk_columns)
+        return f"PRIMARY KEY ({columns})"
+
+    def _create_table_foreign_keys_inline(self) -> bool:
+        """Whether foreign keys are emitted inline within ``CREATE TABLE``.
+
+        Base dialects (MySQL / PostgreSQL) add foreign keys afterwards via
+        ``ALTER TABLE ... ADD CONSTRAINT`` and return ``False``. SQLite / D1
+        override this to ``True``: SQLite has no ``ALTER TABLE ... ADD
+        CONSTRAINT`` and requires the ``FOREIGN KEY`` clause inside the
+        ``CREATE TABLE`` body.
+
+        Returns:
+            ``True`` to fold foreign keys into the CREATE TABLE statement.
+        """
+        return False
 
     def _compile_create_table_options(self, blueprint: "Blueprint") -> str:
         """Compile trailing table options appended to ``CREATE TABLE (...)``.
@@ -1369,7 +1428,12 @@ class Grammar(ABC):
         )
 
     def _compile_foreign_key(self, table: str, fk: "ForeignKey") -> str:
-        """Compile foreign key constraint.
+        """Compile a foreign key as a standalone ``ALTER TABLE`` statement.
+
+        Used by MySQL / PostgreSQL (both in CREATE TABLE follow-up statements
+        and in ``ALTER TABLE``). SQLite/D1 fold the constraint into the
+        CREATE TABLE body instead — see :meth:`_compile_foreign_key_inline`
+        and :meth:`_create_table_foreign_keys_inline`.
 
         Args:
             table: Table name
@@ -1378,12 +1442,30 @@ class Grammar(ABC):
         Returns:
             SQL statement
         """
+        return (
+            f"ALTER TABLE {self._wrap_table(table)} "
+            f"ADD CONSTRAINT {self._wrap_column(fk.name)} "
+            + self._compile_foreign_key_inline(fk)
+        )
+
+    def _compile_foreign_key_inline(self, fk: "ForeignKey") -> str:
+        """Compile the inline ``FOREIGN KEY (...) REFERENCES ...`` fragment.
+
+        This is the constraint body shared by the ``ALTER TABLE ... ADD
+        CONSTRAINT`` form (:meth:`_compile_foreign_key`) and the inline
+        CREATE TABLE form used by SQLite/D1.
+
+        Args:
+            fk: Foreign key definition
+
+        Returns:
+            The ``FOREIGN KEY (...) REFERENCES ... [ON DELETE ...] [ON UPDATE ...]``
+            clause, without any leading ``ALTER TABLE``/``ADD CONSTRAINT``.
+        """
         columns = ", ".join(self._wrap_column(col) for col in fk.columns)
         ref_columns = ", ".join(self._wrap_column(col) for col in fk.referenced_columns)
 
         sql = (
-            f"ALTER TABLE {self._wrap_table(table)} "
-            f"ADD CONSTRAINT {self._wrap_column(fk.name)} "
             f"FOREIGN KEY ({columns}) "
             f"REFERENCES {self._wrap_table(fk.referenced_table)} ({ref_columns})"
         )

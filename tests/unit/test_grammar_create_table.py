@@ -133,3 +133,135 @@ class TestMySQLCreateTable:
         # passes but a bare `NULL AUTO_INCREMENT` would fail.
         assert re.search(r"\bNOT\s+NULL\s+AUTO_INCREMENT\b", sql), \
             f"expected `NOT NULL AUTO_INCREMENT` in {sql!r}"
+
+
+# ---------------------------------------------------------------------------
+# Standalone PRIMARY KEY / FOREIGN KEY (Blueprint.primary(...) / .foreign(...))
+#
+# Before 0.4.1 these were both broken:
+#   - ``table.primary("id")`` produced a plain, non-unique ``CREATE INDEX``
+#     (the ``Index.primary`` flag was ignored) — so the table had no primary
+#     key and duplicate rows were insertable, silently.
+#   - ``table.foreign(...)`` produced ``ALTER TABLE ... ADD CONSTRAINT`` on
+#     SQLite, which SQLite does not support at all — the migration aborted
+#     with a syntax error near "CONSTRAINT".
+#
+# Both must be emitted inline inside CREATE TABLE on SQLite/D1; the primary
+# key is now inline on every dialect (foreign keys stay ALTER-based on
+# MySQL/PostgreSQL, which support that form).
+# ---------------------------------------------------------------------------
+def _kids_blueprint() -> Blueprint:
+    """A table with a string primary key and a self-ish FK (as in the report)."""
+    b = Blueprint("kids")
+    b.string("id", 64).nullable(False)
+    b.string("parent_id", 64).nullable()
+    b.primary("id")
+    b.foreign("parent_id").references("id").on("parents").on_delete("cascade")
+    return b
+
+
+def _composite_pk_blueprint() -> Blueprint:
+    b = Blueprint("memberships")
+    b.string("user_id", 64).nullable(False)
+    b.string("group_id", 64).nullable(False)
+    b.primary(["user_id", "group_id"])
+    return b
+
+
+class TestStandalonePrimaryKey:
+    def test_sqlite_primary_is_inline_primary_key_not_index(self) -> None:
+        stmts = SQLiteGrammar().compile_create_table(_kids_blueprint())
+        create = stmts[0]
+        assert 'PRIMARY KEY ("id")' in create
+        # The primary key must NOT be emitted as a (non-unique) plain index.
+        assert not any("CREATE INDEX" in s for s in stmts)
+        assert not any("_pkey" in s for s in stmts)
+
+    def test_sqlite_composite_primary_key_is_inline(self) -> None:
+        stmts = SQLiteGrammar().compile_create_table(_composite_pk_blueprint())
+        assert len(stmts) == 1
+        assert 'PRIMARY KEY ("user_id", "group_id")' in stmts[0]
+        assert "CREATE INDEX" not in stmts[0]
+
+    def test_postgres_composite_primary_key_is_inline(self) -> None:
+        stmts = PostgresGrammar().compile_create_table(_composite_pk_blueprint())
+        assert 'PRIMARY KEY ("user_id", "group_id")' in stmts[0]
+        assert not any("CREATE INDEX" in s for s in stmts)
+
+    def test_mysql_composite_primary_key_is_inline(self) -> None:
+        stmts = MySQLGrammar().compile_create_table(_composite_pk_blueprint())
+        assert "PRIMARY KEY (`user_id`, `group_id`)" in stmts[0]
+        assert not any("CREATE INDEX" in s for s in stmts)
+
+
+class TestForeignKeyDialects:
+    def test_sqlite_foreign_key_is_inline_not_alter(self) -> None:
+        stmts = SQLiteGrammar().compile_create_table(_kids_blueprint())
+        # Everything lives in the single CREATE TABLE statement.
+        assert len(stmts) == 1
+        create = stmts[0]
+        assert (
+            'FOREIGN KEY ("parent_id") REFERENCES "parents" ("id") ON DELETE CASCADE'
+            in create
+        )
+        # SQLite has no ALTER TABLE ... ADD CONSTRAINT.
+        assert "ALTER TABLE" not in create
+        assert "ADD CONSTRAINT" not in create
+
+    def test_postgres_foreign_key_still_uses_alter(self) -> None:
+        stmts = PostgresGrammar().compile_create_table(_kids_blueprint())
+        assert 'PRIMARY KEY ("id")' in stmts[0]
+        assert any(
+            s.startswith("ALTER TABLE")
+            and "ADD CONSTRAINT" in s
+            and "FOREIGN KEY" in s
+            and "ON DELETE CASCADE" in s
+            for s in stmts
+        )
+
+    def test_mysql_foreign_key_still_uses_alter(self) -> None:
+        stmts = MySQLGrammar().compile_create_table(_kids_blueprint())
+        assert any(
+            s.startswith("ALTER TABLE") and "ADD CONSTRAINT" in s and "FOREIGN KEY" in s
+            for s in stmts
+        )
+
+
+class TestPrimaryAndForeignKeyRunAgainstRealSQLite:
+    """Acid test: feed the generated DDL to a real in-memory SQLite database
+    and prove the primary key and ``ON DELETE CASCADE`` foreign key are truly
+    enforced — not merely present as text."""
+
+    def test_enforced_end_to_end(self) -> None:
+        import sqlite3
+
+        grammar = SQLiteGrammar()
+        parents = Blueprint("parents")
+        parents.string("id", 64).nullable(False)
+        parents.primary("id")
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            for stmt in grammar.compile_create_table(parents):
+                conn.execute(stmt)
+            for stmt in grammar.compile_create_table(_kids_blueprint()):
+                conn.execute(stmt)
+
+            conn.execute("INSERT INTO parents (id) VALUES ('p1')")
+            conn.execute("INSERT INTO kids (id, parent_id) VALUES ('k1', 'p1')")
+
+            # (a) primary key is enforced — duplicate id rejected.
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO kids (id, parent_id) VALUES ('k1', 'p1')")
+
+            # (b) foreign key is enforced — dangling parent_id rejected.
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO kids (id, parent_id) VALUES ('k2', 'ghost')")
+
+            # (c) ON DELETE CASCADE removes children when the parent is deleted.
+            conn.execute("DELETE FROM parents WHERE id = 'p1'")
+            remaining = conn.execute("SELECT COUNT(*) FROM kids").fetchone()[0]
+            assert remaining == 0
+        finally:
+            conn.close()

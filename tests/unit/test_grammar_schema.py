@@ -289,6 +289,9 @@ def test_compile_foreign_key_with_on_delete_and_update():
 # ---------------------------------------------------------------------------
 
 def test_compile_create_table_with_index_and_fk():
+    # SQLite has no ``ALTER TABLE ... ADD CONSTRAINT``: the foreign key must be
+    # folded into the CREATE TABLE body, so only two statements are emitted
+    # (CREATE TABLE with the inline FK, plus the secondary CREATE INDEX).
     g = grammar()
     bp = MagicMock()
     bp.table = "posts"
@@ -300,8 +303,12 @@ def test_compile_create_table_with_index_and_fk():
         referenced_table="users", referenced_columns=["id"]
     )]
     result = g.compile_create_table(bp)
-    assert len(result) == 3  # CREATE TABLE + CREATE INDEX + ALTER TABLE FK
+    assert len(result) == 2  # CREATE TABLE (inline FK) + CREATE INDEX
     assert "CREATE TABLE" in result[0]
+    assert "FOREIGN KEY" in result[0] and "REFERENCES" in result[0]
+    assert "CREATE INDEX" in result[1]
+    # SQLite must never emit ALTER TABLE ... ADD CONSTRAINT.
+    assert not any("ADD CONSTRAINT" in s for s in result)
 
 
 # ---------------------------------------------------------------------------

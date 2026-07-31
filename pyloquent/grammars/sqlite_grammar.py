@@ -73,6 +73,18 @@ class SQLiteGrammar(Grammar):
             return "TEXT"
         return super()._compile_column_type(column)
 
+    def _create_table_foreign_keys_inline(self) -> bool:
+        """SQLite has no ``ALTER TABLE ... ADD CONSTRAINT``.
+
+        Foreign keys (and the primary key) can only be declared inside the
+        ``CREATE TABLE`` body, never added afterwards. Returning ``True`` makes
+        :meth:`Grammar.compile_create_table` fold each foreign key into the
+        table definition as an inline ``FOREIGN KEY (...) REFERENCES ...``
+        clause instead of emitting an (invalid) trailing ``ALTER TABLE``
+        statement. Also applies to Cloudflare D1, which uses this grammar.
+        """
+        return True
+
     def _compile_auto_increment_column(self, column: "Column") -> str:
         """SQLite's only valid auto-increment form is:
 
