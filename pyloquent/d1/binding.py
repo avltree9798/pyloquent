@@ -266,7 +266,7 @@ class D1BindingConnection(Connection):
             Bound (or unbound) statement.
         """
         if bindings:
-            return stmt.bind(*to_d1_params(bindings))
+            return stmt.bind(*(to_d1_params(bindings) or []))
         return stmt
 
     # ------------------------------------------------------------------
@@ -312,7 +312,9 @@ class D1BindingConnection(Connection):
         """Execute a parameterised statement for multiple rows via D1 batch.
 
         Uses D1's native ``db.batch()`` so all rows are sent atomically in a
-        single round-trip.
+        single round-trip. Inside :meth:`begin_transaction` the rows are
+        buffered instead and flushed with the transaction's batch on
+        :meth:`commit` (returning ``0``, as :meth:`execute` does).
 
         Args:
             sql: SQL template with ``?`` placeholders.
@@ -328,6 +330,12 @@ class D1BindingConnection(Connection):
             raise QueryException("D1 binding is not connected")
 
         if not rows:
+            return 0
+
+        if self._in_tx:
+            # Buffer each row so it commits (or rolls back) with the surrounding
+            # transaction's single atomic db.batch(), like execute() does.
+            self._tx_stmts.extend((sql, row) for row in rows)
             return 0
 
         try:

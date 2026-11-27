@@ -465,6 +465,21 @@ class Grammar(ABC):
         """
         if not query._wheres:
             return "", []
+        conditions, bindings = self._compile_where_conditions(query)
+        return "WHERE " + conditions, bindings
+
+    def _compile_where_conditions(self, query: "QueryBuilder[Any]") -> Tuple[str, List[Any]]:
+        """Compile WHERE conditions without the leading ``WHERE`` keyword.
+
+        Used directly for nested groups, which are wrapped in parentheses by
+        the caller and must not repeat the keyword.
+
+        Args:
+            query: The query builder instance
+
+        Returns:
+            Tuple of (conditions SQL, bindings list)
+        """
 
         sql_parts = []
         bindings = []
@@ -534,7 +549,7 @@ class Grammar(ABC):
                 sql_parts.append(f"{prefix}{column} {operator} {placeholder}")
                 bindings.append(where.value)
 
-        return "WHERE " + "".join(sql_parts), bindings
+        return "".join(sql_parts), bindings
 
     def _compile_nested_where(self, where: Any) -> Tuple[str, List[Any]]:
         """Compile a nested where group.
@@ -550,7 +565,7 @@ class Grammar(ABC):
         nested_query: "QueryBuilder[Any]" = QueryBuilder(self)
         nested_query._wheres = where.query._wheres
         nested_query._bindings = where.query._bindings
-        return self._compile_wheres(nested_query)
+        return self._compile_where_conditions(nested_query)
 
     def _compile_groups(self, query: "QueryBuilder[Any]") -> str:
         """Compile the GROUP BY clause.

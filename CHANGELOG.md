@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-11-27
+
+### Fixed
+
+- **Nested `where` groups compiled to invalid SQL on every dialect.** `_compile_nested_where` returned the output of `_compile_wheres`, which already starts with `WHERE `, and the caller wrapped it in parentheses. Every callable group (`where(lambda q: ...)`, `or_where(lambda q: ...)`, and groups nested inside groups) therefore produced `... AND (WHERE "a" = ? OR "b" = ?)`, a syntax error. Condition compilation now lives in `_compile_where_conditions` (no keyword). `_compile_wheres` prepends `WHERE` once, and nested groups use the conditions directly. The previous test only checked that `(` appeared in the SQL. The new regression tests assert the exact SQL for single, `or_where` and doubly nested groups on SQLite, MySQL and PostgreSQL, and run a keyset-pagination query on a real in-memory SQLite database.
+- **`D1BindingConnection.execute_many` escaped the surrounding transaction.** Inside `begin_transaction()` / `manager.transaction()`, `execute()` buffered its statement but `execute_many()` sent its own `db.batch()` straight away. A multi-row `QueryBuilder.insert([...])` therefore committed outside the atomic batch and survived a rollback. `execute_many` now buffers one statement per row while a transaction is open, so everything is flushed in the single commit batch or discarded on rollback. Outside a transaction it still sends one immediate native batch.
+- `mypy --strict`: `_bind` splatted an `Optional[List]` (`Expected iterable as variadic argument`).
+
 ## [0.5.0] - 2026-07-31
 
 This release improves the fidelity of model-based migration generation

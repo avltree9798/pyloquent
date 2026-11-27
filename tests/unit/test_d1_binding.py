@@ -541,3 +541,68 @@ async def test_execute_coerces_datetime_binding_end_to_end():
         [_dt.datetime(2026, 6, 30, 12, 57, 59), {"k": "v"}],
     )
     assert db.last.bound == ["2026-06-30T12:57:59", '{"k": "v"}']
+
+
+# ---------------------------------------------------------------------------
+# Regression: execute_many inside a transaction must be buffered
+# ---------------------------------------------------------------------------
+# Previously execute_many() sent its own db.batch() immediately even inside
+# begin_transaction(), so a multi-row insert() committed outside the
+# surrounding atomic batch and survived a rollback.
+
+
+class _RecordingBinding(MockD1Binding):
+    def __init__(self):
+        super().__init__()
+        self.batches: list[list[str]] = []
+
+    async def batch(self, stmts: list) -> list:
+        self.batches.append([s.sql for s in stmts])
+        return await super().batch(stmts)
+
+
+@pytest.mark.asyncio
+async def test_execute_many_inside_transaction_is_buffered_into_commit_batch():
+    db = _RecordingBinding()
+    conn = D1BindingConnection(db)
+    await conn.connect()
+    await conn.begin_transaction()
+    assert await conn.execute("INSERT INTO a (x) VALUES (?)", [0]) == 0
+    assert await conn.execute_many("INSERT INTO b (x) VALUES (?)", [[1], [2], [3]]) == 0
+    assert db.batches == []  # nothing sent before commit
+    assert len(conn._tx_stmts) == 4
+    await conn.commit()
+    assert len(db.batches) == 1 and len(db.batches[0]) == 4  # one atomic batch
+
+
+@pytest.mark.asyncio
+async def test_execute_many_inside_transaction_discarded_on_rollback():
+    db = _RecordingBinding()
+    conn = D1BindingConnection(db)
+    await conn.connect()
+    await conn.begin_transaction()
+    await conn.execute_many("INSERT INTO b (x) VALUES (?)", [[1], [2]])
+    await conn.rollback()
+    assert db.batches == [] and conn._tx_stmts == []
+
+
+@pytest.mark.asyncio
+async def test_query_builder_multi_row_insert_joins_transaction_batch():
+    from pyloquent.database.manager import ConnectionManager
+
+    db = _RecordingBinding()
+    manager = ConnectionManager.from_binding(db)
+    async with manager.transaction() as conn:
+        await conn.table("b").insert([{"x": 1}, {"x": 2}])
+        await conn.table("a").insert({"x": 9})
+        assert db.batches == []
+    assert len(db.batches) == 1 and len(db.batches[0]) == 3
+
+
+@pytest.mark.asyncio
+async def test_execute_many_outside_transaction_still_batches_immediately():
+    db = _RecordingBinding()
+    conn = D1BindingConnection(db)
+    await conn.connect()
+    await conn.execute_many("INSERT INTO b (x) VALUES (?)", [[1], [2]])
+    assert len(db.batches) == 1
