@@ -1,8 +1,9 @@
 """Connection manager for handling multiple database connections."""
 
-from contextlib import asynccontextmanager
+import contextvars
+from contextlib import asynccontextmanager, contextmanager
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Optional, Type
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Iterator, Optional, Type
 
 from pyloquent.database.connection import Connection
 from pyloquent.exceptions import PyloquentException
@@ -286,13 +287,24 @@ class ConnectionManager:
 # Global connection manager instance
 _global_manager: Optional[ConnectionManager] = None
 
+# Context-scoped manager (see use_manager); takes precedence over the global one.
+_scoped_manager: "contextvars.ContextVar[Optional[ConnectionManager]]" = contextvars.ContextVar(
+    "pyloquent_scoped_manager", default=None
+)
+
 
 def get_manager() -> ConnectionManager:
-    """Get the global connection manager instance.
+    """Get the connection manager for the current context.
+
+    Returns the manager installed with :func:`use_manager` in the current
+    async context if there is one, otherwise the global manager.
 
     Returns:
         ConnectionManager instance
     """
+    scoped = _scoped_manager.get()
+    if scoped is not None:
+        return scoped
     global _global_manager
     if _global_manager is None:
         _global_manager = ConnectionManager()
@@ -307,3 +319,26 @@ def set_manager(manager: ConnectionManager) -> None:
     """
     global _global_manager
     _global_manager = manager
+
+
+@contextmanager
+def use_manager(manager: ConnectionManager) -> Iterator[ConnectionManager]:
+    """Scope ``manager`` to the current async context for the duration of the block.
+
+    Models and the schema builder resolve their connection through
+    :func:`get_manager`. Inside this block they use ``manager``, without
+    touching the process-global manager, so concurrent requests (for example
+    one D1 binding per Cloudflare Worker request) cannot race on it. Blocks
+    nest, and the previous manager is restored on exit, even after an exception.
+
+    Example::
+
+        async def fetch(self, request):
+            with use_manager(ConnectionManager.from_binding(self.env.DB)):
+                users = await User.where("active", True).get()
+    """
+    token = _scoped_manager.set(manager)
+    try:
+        yield manager
+    finally:
+        _scoped_manager.reset(token)

@@ -3,7 +3,7 @@
 from pyloquent.__version__ import __version__
 from pyloquent.cache import CacheManager, FileStore, MemoryStore, RedisStore
 from pyloquent.d1 import D1BindingConnection, D1Connection, D1HttpClient, D1Statement
-from pyloquent.database import ConnectionManager
+from pyloquent.database import ConnectionManager, use_manager
 from pyloquent.exceptions import (
     ModelNotFoundException,
     PyloquentException,
@@ -45,6 +45,7 @@ __all__ = [
     "Collection",
     "CommaSeparatedType",
     "ConnectionManager",
+    "use_manager",
     "D1BindingConnection",
     "D1Connection",
     "D1HttpClient",

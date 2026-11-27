@@ -1941,8 +1941,7 @@ the Cloudflare runtime).  The D1 binding is accessed via `self.env.DB` where
 
 ```python
 from workers import Response, WorkerEntrypoint
-from pyloquent import ConnectionManager, Model
-from pyloquent.database.manager import set_manager
+from pyloquent import ConnectionManager, Model, use_manager
 from typing import Optional
 
 class User(Model):
@@ -1954,13 +1953,19 @@ class User(Model):
 
 class Default(WorkerEntrypoint):
     async def fetch(self, request):
-        # self.env.DB is the D1 binding — no HTTP credentials needed
-        manager = ConnectionManager.from_binding(self.env.DB)
-        set_manager(manager)
-
-        users = await User.where('active', True).order_by('name').get()
+        # self.env.DB is the D1 binding — no HTTP credentials needed.
+        # use_manager scopes the manager to this request's async context.
+        with use_manager(ConnectionManager.from_binding(self.env.DB)):
+            users = await User.where('active', True).order_by('name').get()
         return Response.json(users.to_dict_list())
 ```
+
+> **Concurrency** — One isolate can serve overlapping requests. Prefer
+> `use_manager(...)` to `set_manager(...)` in request handlers: `set_manager`
+> replaces a process-global manager, while `use_manager` is scoped to the
+> current async context. Since 0.5.2 the D1 transaction buffer is also
+> context-scoped, so concurrent `manager.transaction()` blocks on one
+> connection each get their own atomic batch.
 
 > **Note** — The official Python Workers D1 API uses `await stmt.run()` for
 > both SELECT and write queries.  Pyloquent’s `D1BindingConnection.fetch_all()`

@@ -43,7 +43,9 @@ Batch / atomic writes
 D1 Worker bindings do not support explicit ``BEGIN``/``COMMIT``.  Instead,
 multiple statements are sent atomically via ``db.batch()``.  Pyloquent
 transparently accumulates statements opened with :meth:`begin_transaction` and
-flushes them with :meth:`commit`.
+flushes them with :meth:`commit`.  The buffer is scoped to the current async
+context, so overlapping requests that share one connection each get their own
+transaction.
 
 ::
 
@@ -188,9 +190,21 @@ class D1BindingConnection(Connection):
         self._grammar = SQLiteGrammar()
         self._connected = False
 
-        # Transaction accumulation buffer
-        self._in_tx: bool = False
-        self._tx_stmts: List[Tuple[str, Optional[List[Any]]]] = []
+        # The transaction buffer lives in ``self._active_transaction`` (a
+        # ContextVar from the base class), so each async context (each request
+        # or task) has its own buffer. Concurrent requests sharing this
+        # connection never leak statements into each other's batch.
+
+    @property
+    def _in_tx(self) -> bool:
+        """Whether a transaction is open in the current async context."""
+        return self._active_transaction.get() is not None
+
+    @property
+    def _tx_stmts(self) -> List[Tuple[str, Optional[List[Any]]]]:
+        """Statements buffered by the current async context's transaction."""
+        state: Optional[List[Tuple[str, Optional[List[Any]]]]] = self._active_transaction.get()
+        return state if state is not None else []
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -223,8 +237,7 @@ class D1BindingConnection(Connection):
         """Release the binding reference."""
         self._binding = None
         self._connected = False
-        self._in_tx = False
-        self._tx_stmts.clear()
+        self._active_transaction.set(None)
 
     def is_connected(self) -> bool:
         """Return ``True`` if the binding is available.
@@ -625,8 +638,7 @@ class D1BindingConnection(Connection):
         """
         if self._in_tx:
             raise QueryException("D1 does not support nested transactions")
-        self._in_tx = True
-        self._tx_stmts.clear()
+        self._active_transaction.set([])
 
     async def commit(self) -> None:
         """Commit the buffered transaction by flushing via ``db.batch()``.
@@ -637,8 +649,7 @@ class D1BindingConnection(Connection):
         if not self._in_tx:
             return
         stmts_snapshot = list(self._tx_stmts)
-        self._in_tx = False
-        self._tx_stmts.clear()
+        self._active_transaction.set(None)
 
         if not stmts_snapshot:
             return
@@ -651,8 +662,7 @@ class D1BindingConnection(Connection):
 
         No SQL is sent to D1 — the accumulated statements are simply dropped.
         """
-        self._in_tx = False
-        self._tx_stmts.clear()
+        self._active_transaction.set(None)
 
     # ------------------------------------------------------------------
     # Schema reflection (delegates to SQLiteGrammar)

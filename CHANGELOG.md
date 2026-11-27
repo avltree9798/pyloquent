@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-11-27
+
+### Fixed
+
+- **The D1 transaction buffer was shared across concurrent requests.** `D1BindingConnection` kept `_in_tx`/`_tx_stmts` on the connection instance. In a Cloudflare Worker isolate serving overlapping requests through one connection, a statement from request B could be buffered into request A's batch (committing or rolling back with A), and a second concurrent `transaction()` failed with "D1 does not support nested transactions". The buffer now lives in the base class's context-scoped `_active_transaction` ContextVar (as it already did for the PostgreSQL and MySQL connections), so each async context gets its own buffer and atomic `db.batch()`. `in_transaction()` is now correct for D1. `_in_tx` and `_tx_stmts` remain as read-only views of the current context's state. Regression tests run two interleaved transactions on one connection (one commits, one rolls back) and run a non-transactional statement concurrently with an open transaction.
+
+### Added
+
+- **`use_manager(manager)`**, exported from `pyloquent` and `pyloquent.database`: a context manager that scopes a `ConnectionManager` to the current async context. `get_manager()` (and therefore models and `SchemaBuilder`) prefers the scoped manager over the global one. Blocks nest, and the previous manager is restored on exit, including after exceptions. Use it instead of calling `set_manager()` per request in concurrent servers. The D1 Worker example in `DOCUMENTATION.md` now uses it.
+
 ## [0.5.1] - 2026-11-27
 
 ### Fixed

@@ -606,3 +606,84 @@ async def test_execute_many_outside_transaction_still_batches_immediately():
     await conn.connect()
     await conn.execute_many("INSERT INTO b (x) VALUES (?)", [[1], [2]])
     assert len(db.batches) == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression: the transaction buffer is scoped to the async context
+# ---------------------------------------------------------------------------
+# Previously _in_tx/_tx_stmts lived on the connection, so concurrent requests
+# sharing one D1BindingConnection (e.g. one isolate serving overlapping Worker
+# requests) leaked statements into each other's batch or hit a spurious
+# "nested transactions" error.
+
+
+@pytest.mark.asyncio
+async def test_statement_from_concurrent_task_is_not_buffered_into_other_transaction():
+    db = _RecordingBinding()
+    conn = D1BindingConnection(db)
+    await conn.connect()
+    in_tx = asyncio.Event()
+    other_done = asyncio.Event()
+
+    async def request_a():
+        await conn.begin_transaction()
+        await conn.execute("INSERT INTO a (x) VALUES (?)", [1])
+        in_tx.set()
+        await other_done.wait()
+        assert conn.in_transaction()
+        await conn.commit()
+
+    async def request_b():
+        await in_tx.wait()
+        assert not conn.in_transaction()  # B is not inside A's transaction
+        await conn.execute("INSERT INTO b (x) VALUES (?)", [2])
+        other_done.set()
+
+    await asyncio.gather(request_a(), request_b())
+    # B ran immediately via run(); A's commit batch contains only A's statement.
+    assert db.batches == [["INSERT INTO a (x) VALUES (?)"]]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_transactions_on_one_connection_are_independent():
+    db = _RecordingBinding()
+    conn = D1BindingConnection(db)
+    await conn.connect()
+    opened = {"a": asyncio.Event(), "b": asyncio.Event()}  # asyncio.Barrier needs 3.11+
+
+    async def tx(table: str, rollback: bool):
+        await conn.begin_transaction()
+        await conn.execute(f"INSERT INTO {table} (x) VALUES (?)", [1])
+        opened[table].set()
+        await opened["b" if table == "a" else "a"].wait()  # both transactions open at once
+        await conn.execute(f"INSERT INTO {table} (x) VALUES (?)", [2])
+        if rollback:
+            await conn.rollback()
+        else:
+            await conn.commit()
+
+    await asyncio.gather(tx("a", rollback=False), tx("b", rollback=True))
+    assert db.batches == [["INSERT INTO a (x) VALUES (?)", "INSERT INTO a (x) VALUES (?)"]]
+
+
+@pytest.mark.asyncio
+async def test_nested_transaction_in_same_context_still_raises():
+    from pyloquent.exceptions import QueryException
+
+    conn = D1BindingConnection(_RecordingBinding())
+    await conn.connect()
+    await conn.begin_transaction()
+    with pytest.raises(QueryException, match="nested"):
+        await conn.begin_transaction()
+    await conn.rollback()
+    assert not conn.in_transaction()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_discards_current_context_transaction():
+    conn = D1BindingConnection(_RecordingBinding())
+    await conn.connect()
+    await conn.begin_transaction()
+    await conn.execute("INSERT INTO a (x) VALUES (?)", [1])
+    await conn.disconnect()
+    assert not conn._in_tx and conn._tx_stmts == []
