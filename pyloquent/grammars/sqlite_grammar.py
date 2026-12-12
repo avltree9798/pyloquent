@@ -39,7 +39,7 @@ class SQLiteGrammar(Grammar):
         Returns:
             Wrapped value with double quotes
         """
-        return f'"{value}"'
+        return '"' + value.replace('"', '""') + '"'  # embedded quotes doubled: one inert identifier
 
     def _parameter(self, value: Any) -> str:
         """Get the parameter placeholder.

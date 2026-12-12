@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, ClassVar, List, Optional, Type, TypeVar
 
+from pyloquent.orm.scopes import register_global_scope
+
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
     from pyloquent.query.builder import QueryBuilder
@@ -253,6 +255,4 @@ class SoftDeletes(_SoftDeletesBase):
             name: Scope name
             callback: Scope callback
         """
-        if not hasattr(cls, "_global_scopes"):
-            cls._global_scopes = {}
-        cls._global_scopes[name] = callback
+        register_global_scope(cls, name, callback)

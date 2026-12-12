@@ -101,7 +101,7 @@ class MigrationRunner:
 
         try:
             results = await self.connection.fetch_all(
-                f"SELECT migration FROM {self._migration_table} ORDER BY executed_at"
+                f"SELECT migration FROM {self._migration_table} ORDER BY id"
             )
             return [row["migration"] for row in results]
         except Exception:
@@ -276,7 +276,7 @@ class MigrationRunner:
                 migration_files = self._get_migration_files()
 
                 for file_path in migration_files:
-                    if migration_name in file_path.name:
+                    if file_path.stem == migration_name:
                         migration_class = self._load_migration_class(file_path)
                         if migration_class:
                             migration = migration_class()
@@ -331,7 +331,9 @@ class MigrationRunner:
         }
 
     async def fresh(self) -> List[str]:
-        """Drop all tables and re-run all migrations.
+        """Roll back every migration, then run them all again.
+
+        Only tables created by migrations are affected; tables created by other means are left alone.
 
         Returns:
             List of executed migration names

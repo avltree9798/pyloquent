@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-12
+
+### Security
+
+- **Identifiers were interpolated into SQL without escaping the quote character.** Every grammar wrapped a column or table name as `"{name}"` (backticks on MySQL), so a name that reached the builder from input (a sort key, a filter field) could close the quote and inject SQL, e.g. `where('a" = 1 OR 1=1 --', 5)`. Delimiters inside an identifier are now doubled, so any input compiles to exactly one inert identifier. `table.*` is no longer quoted as a column literally named `*`.
+- **Operators were interpolated into SQL, never bound.** `where`, `or_where`, `where_column`, joins, havings and relation constraints now validate the operator against an allow-list and raise `QueryException("Invalid operator: ...")` for anything else. **Behaviour change:** code that passed an unusual operator string must use one of the supported operators (comparison, `like`/`ilike`, `regexp`, bitwise, `is`/`is not`, `not` forms, `in`/`between`, `similar to`, and the PostgreSQL regex operators).
+
+### Added
+
+- **Local query scopes now work, as documented.** A `scope_<name>` method is callable on the model class and on any builder, so `Post.published().recent().get()` and `Post.where(...).published()` both work. A scope may be a plain function (called with the model class first, as in the documentation), a `classmethod` or a `staticmethod`; it may return the builder or mutate it and return `None`. See `pyloquent.orm.scopes`.
+- **`Model.boot()`** is called once when each concrete model class is created, so global scopes and event listeners can be registered with `super().boot()` as the documentation shows.
+- **`Model.add_global_scope()`, `Model.without_global_scope(name)` and `Model.without_global_scopes(names=None)`** at class level (previously only `SoftDeletes` had `add_global_scope`).
+- **`pyloquent migrate:reset`**, the CLI command the documentation listed but which did not exist.
+- **Factories can be used at class level**, as documented: `UserFactory.create()`, `UserFactory.create_many(5)`, `UserFactory.make()`, and custom states such as `PostFactory.draft().create()`. Instances keep working exactly as before.
+
+### Fixed
+
+- **A partial `select(...)` could corrupt data.** `Model.select("id", "name").first()` raised a `ValidationError` for any required field that was not selected; when it did hydrate, an unselected field with a default (`is_active: bool = True`) read back as that default, was reported dirty, and `save()` wrote the default over the real value. A partial row now validates only the columns it loaded, and dirty tracking, serialisation and `save()` touch only loaded or explicitly assigned fields. `first()` and `get()` now hydrate identically.
+- **`Model.or_where(column, value)` (two-argument form) at class level** passed `value=None` explicitly and so lost the shorthand, treating the value as an operator.
+- **Global scopes leaked into parent classes.** Registering a scope (STI discriminator, soft deletes, or `add_global_scope`) on a subclass mutated a dictionary shared with its parent. Scopes are now copy-on-write per class.
+- **`MigrationRunner` rolled back by substring.** Rolling back `..._add_a` also matched `..._add_a_b.py` (same timestamp prefix), running its `down()` and reporting duplicates. Files are now matched on their exact name, and applied migrations are ordered by `id` instead of a one-second-resolution timestamp.
+- `where_column` now has a precise type for its two-argument form (`mypy --strict` clean).
+
+### Documentation
+
+- `migrate:fresh` and `MigrationRunner.fresh()` are described accurately: they roll back every migration and run them again. Tables that were not created by a migration are left alone.
+
+### Known limitations
+
+- `QueryBuilder.insert_or_ignore()` returns `True` whether or not a row was inserted: the drivers do not report this consistently, so a reliable result needs a driver-level change.
+
 ## [0.5.2] - 2026-11-27
 
 ### Fixed

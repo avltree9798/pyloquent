@@ -43,7 +43,7 @@ class MySQLGrammar(Grammar):
         Returns:
             Wrapped value with backticks
         """
-        return f"`{value}`"
+        return "`" + value.replace("`", "``") + "`"  # embedded backticks doubled: one inert identifier
 
     def _parameter(self, value: Any) -> str:
         """Get the parameter placeholder.

@@ -1,9 +1,11 @@
 """Model factory for generating test data."""
 
 import asyncio
+import functools
+import inspect
 import random
 import string
-from abc import ABC, abstractmethod
+from abc import ABC, ABCMeta, abstractmethod
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, Generic, List, Optional, Type, TypeVar, Union
 
@@ -13,7 +15,27 @@ from pyloquent.orm.model import Model
 T = TypeVar("T", bound=Model)
 
 
-class Factory(ABC, Generic[T]):
+class FactoryMeta(ABCMeta):
+    """Metaclass enabling class-level factory calls, as documented::
+
+        user = await UserFactory.create()
+        posts = await PostFactory.draft().create_many(3)
+
+    Public *instance methods* accessed on a concrete factory class are bound to a fresh
+    instance. Abstract classes, properties, static/class methods and ``_private`` names
+    are left untouched.
+    """
+
+    def __getattribute__(cls, name: str) -> Any:
+        attr = super().__getattribute__(name)
+        if name.startswith("_") or name == "definition" or inspect.isabstract(cls):
+            return attr
+        if inspect.isfunction(inspect.getattr_static(cls, name, None)):
+            return functools.partial(attr, cls())
+        return attr
+
+
+class Factory(ABC, Generic[T], metaclass=FactoryMeta):
     """Base class for model factories.
 
     Factories provide a convenient way to generate test data with

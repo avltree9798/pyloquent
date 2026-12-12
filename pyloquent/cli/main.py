@@ -13,6 +13,7 @@ from pyloquent.cli.commands import (
     MigrateCommand,
     MigrateDiffCommand,
     MigrateFreshCommand,
+    MigrateResetCommand,
     MigrateRollbackCommand,
     MigrateStatusCommand,
 )
@@ -81,6 +82,16 @@ def create_parser() -> argparse.ArgumentParser:
     )
     migrate_rollback.add_argument("--config", help="Path to database configuration file")
 
+    # migrate:reset command
+    migrate_reset = subparsers.add_parser(
+        "migrate:reset",
+        help="Rollback all migrations",
+    )
+    migrate_reset.add_argument(
+        "--path", "-p", default="migrations", help="Migrations directory path"
+    )
+    migrate_reset.add_argument("--config", help="Path to database configuration file")
+
     # migrate:status command
     migrate_status = subparsers.add_parser(
         "migrate:status",
@@ -94,7 +105,7 @@ def create_parser() -> argparse.ArgumentParser:
     # migrate:fresh command
     migrate_fresh = subparsers.add_parser(
         "migrate:fresh",
-        help="Drop all tables and re-run migrations",
+        help="Rollback every migration, then run them all again",
     )
     migrate_fresh.add_argument(
         "--path", "-p", default="migrations", help="Migrations directory path"
@@ -171,6 +182,13 @@ async def run_command(args: argparse.Namespace) -> int:
                 config_path=args.config,
             )
             await cmd.handle(steps=args.steps)
+
+        elif command == "migrate:reset":
+            cmd = MigrateResetCommand(
+                migrations_path=args.path,
+                config_path=args.config,
+            )
+            await cmd.handle()
 
         elif command == "migrate:status":
             cmd = MigrateStatusCommand(

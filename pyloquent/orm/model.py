@@ -26,6 +26,7 @@ from pydantic import (
 from pyloquent.exceptions import MassAssignmentException, ModelNotFoundException
 from pyloquent.orm.collection import Collection
 from pyloquent.orm.model_meta import ModelMeta
+from pyloquent.orm.scopes import register_global_scope
 from pyloquent.query.builder import QueryBuilder, _UNSET
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -890,8 +891,14 @@ class Model(BaseModel, metaclass=ModelMeta):
         """
         if key not in self.__class__.model_fields:
             return False
+        if key not in self.__dict__:
+            return False  # unloaded (partial select): nothing to write
 
         current = getattr(self, key, None)
+        if self._exists and key not in self._original:
+            # Not loaded from the row: dirty only if explicitly assigned since,
+            # never because it fell back to its declared default.
+            return key in self.model_fields_set
         original = self._original.get(key)
 
         return current != original
@@ -914,7 +921,7 @@ class Model(BaseModel, metaclass=ModelMeta):
         Returns:
             Dictionary of all attributes
         """
-        return {key: getattr(self, key) for key in self.__class__.model_fields}
+        return {key: getattr(self, key) for key in self.__class__.model_fields if key in self.__dict__}
 
     def _get_attributes_for_save(self) -> Dict[str, Any]:
         """Get attributes to save to database.
@@ -1634,9 +1641,49 @@ class Model(BaseModel, metaclass=ModelMeta):
         return cls.query.where_not_between(column, values)
 
     @classmethod
-    def or_where(cls: Type[T], column: str, operator: Any = None, value: Any = None) -> "QueryBuilder[T]":
+    def or_where(
+        cls: Type[T], column: str, operator: Any = None, value: Any = _UNSET
+    ) -> "QueryBuilder[T]":
         """Start a query with an OR WHERE clause."""
         return cls.query.or_where(column, operator, value)
+
+    # ========================================================================
+    # Scopes and booting
+    # ========================================================================
+
+    @classmethod
+    def boot(cls) -> None:
+        """Hook called once when a model class is created.
+
+        Override it (calling ``super().boot()``) to register global scopes and event
+        listeners::
+
+            @classmethod
+            def boot(cls):
+                super().boot()
+                cls.add_global_scope("active", lambda q: q.where("active", True))
+        """
+
+    @classmethod
+    def add_global_scope(cls, name: str, callback: Callable[..., Any]) -> None:
+        """Add a global scope applied to every query on this model.
+
+        Args:
+            name: Scope name (used to remove it again with :meth:`without_global_scope`)
+            callback: Callable receiving the query builder
+        """
+        register_global_scope(cls, name, callback)
+
+    @classmethod
+    def without_global_scope(cls: Type[T], name: str) -> "QueryBuilder[T]":
+        """Start a query without one global scope."""
+        return cls.query.without_global_scope(name)
+
+    @classmethod
+    def without_global_scopes(cls: Type[T], names: Optional[List[str]] = None) -> "QueryBuilder[T]":
+        """Start a query without the named global scopes (all of them when ``names`` is omitted)."""
+        scopes = list(getattr(cls, "_global_scopes", {})) if names is None else names
+        return cls.query.without_global_scopes(scopes)
 
     @classmethod
     def where_raw(cls: Type[T], sql: str, bindings: Optional[List[Any]] = None) -> "QueryBuilder[T]":

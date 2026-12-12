@@ -971,16 +971,26 @@ Available cast types: `int`, `float`, `bool`, `string`, `json`, `date`, `datetim
 
 ### Local Scopes
 
+A scope is a method named `scope_<name>`. It receives the model class (when written as a plain
+function) or `cls` (when a `classmethod`), then the query builder, then any arguments you pass.
+Return the builder, or mutate it and return `None`.
+
 ```python
 class Post(Model):
-    def scope_published(self, query):
+    def scope_published(self, query):            # plain function: ``self`` is the model class
         return query.where('status', 'published')
 
-    def scope_recent(self, query):
+    @classmethod
+    def scope_recent(cls, query):
         return query.order_by('created_at', 'desc')
 
-# Chainable
+    @staticmethod
+    def scope_by(query, author_id):
+        return query.where('author_id', author_id)
+
+# Chainable, on the class or on any builder
 posts = await Post.published().recent().get()
+posts = await Post.where('views', '>', 100).by(3).published().get()
 ```
 
 ### Global Scopes
@@ -1376,7 +1386,7 @@ pyloquent migrate                   # run all pending
 pyloquent migrate:rollback          # rollback last batch
 pyloquent migrate:rollback --steps=3
 pyloquent migrate:reset             # rollback everything
-pyloquent migrate:fresh             # drop all + re-run
+pyloquent migrate:fresh             # rollback everything, then re-run
 pyloquent migrate:status            # show status table
 pyloquent migrate:diff update_users_table --model app.models.User --config database_config.py
 ```

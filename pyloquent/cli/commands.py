@@ -360,8 +360,37 @@ class MigrateStatusCommand(DatabaseCommand):
             await manager.disconnect()
 
 
+class MigrateResetCommand(DatabaseCommand):
+    """Command to rollback every migration."""
+
+    async def handle(self) -> None:
+        """Handle the command."""
+        from pyloquent.schema.builder import SchemaBuilder
+
+        manager = await self._get_manager()
+
+        try:
+            runner = MigrationRunner(
+                connection=manager.connection(),
+                migrations_path=self.migrations_path,
+                schema=SchemaBuilder(manager),
+            )
+
+            migrations = await runner.reset()
+
+            if migrations:
+                print(f"Rolled back {len(migrations)} migration(s):")
+                for migration in migrations:
+                    print(f"  - {migration}")
+            else:
+                print("Nothing to rollback.")
+
+        finally:
+            await manager.disconnect()
+
+
 class MigrateFreshCommand(DatabaseCommand):
-    """Command to drop all tables and re-run migrations."""
+    """Command to roll back every migration and run them all again."""
 
     async def handle(self) -> None:
         """Handle the command."""

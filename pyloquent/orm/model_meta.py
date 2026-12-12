@@ -14,6 +14,8 @@ from typing import (
 
 from pydantic._internal._model_construction import ModelMetaclass as PydanticModelMetaclass
 
+from pyloquent.orm.scopes import call_scope, find_scope, register_global_scope
+
 if TYPE_CHECKING:  # pragma: no cover
     from pyloquent.orm.model import Model
     from pyloquent.query.builder import QueryBuilder
@@ -94,15 +96,33 @@ class ModelMeta(PydanticModelMetaclass):
 
         # Auto-register STI discriminator scope
         if discriminator and discriminator_value is not None:
-            scopes: Dict[str, Callable[..., Any]] = getattr(cls, "_global_scopes", {})
             _disc_col = discriminator
             _disc_val = discriminator_value
-            scopes[f"sti_{_disc_col}"] = (
-                lambda q, col=_disc_col, val=_disc_val: q.where(col, val)
+            register_global_scope(
+                cls,
+                f"sti_{_disc_col}",
+                lambda q, col=_disc_col, val=_disc_val: q.where(col, val),
             )
-            setattr(cls, "_global_scopes", scopes)
+
+        # Boot every concrete model class (not the abstract ``Model`` itself) so that
+        # ``boot()`` can register global scopes and event listeners.
+        if any(isinstance(base, ModelMeta) for base in bases):
+            cast("Type[Model]", cls).boot()
 
         return cls
+
+    def __getattr__(cls, name: str) -> Any:
+        """Resolve ``Model.<scope>()`` for a ``scope_<scope>`` method (local scopes).
+
+        Pydantic's own ``__getattr__`` (private attributes) is consulted first.
+        """
+        try:
+            return super().__getattr__(name)  # type: ignore[misc]
+        except AttributeError:
+            raw = find_scope(cls, name)
+            if raw is None:
+                raise
+            return lambda *a, **kw: call_scope(cls, raw, cls.query, a, kw)
 
     @staticmethod
     def _get_table_name(class_name: str) -> str:

@@ -18,6 +18,7 @@ from typing import (
 )
 
 from pyloquent.exceptions import QueryException
+from pyloquent.orm.scopes import scope_proxy
 from pyloquent.query.expression import (
     Aggregate,
     HavingClause,
@@ -510,13 +511,12 @@ class QueryBuilder(Generic[T]):
             second = operator
             operator = "="
 
-        if operator is None:
+        if operator is None or second is None:
             raise ValueError("Operator is required for where_column clause")
 
-        # Treat this as a raw where since we're comparing columns
-        first_wrapped = f'"{first}"'
-        second_wrapped = f'"{second}"'
-        sql = f"{first_wrapped} {operator} {second_wrapped}"
+        # Compared column-to-column, so compiled here with the dialect's
+        # escaping and the operator allow-list (never interpolated as given).
+        sql = f"{self.grammar._wrap_column(first)} {self.grammar._compile_operator(operator)} {self.grammar._wrap_column(second)}"
 
         return self.where_raw(sql, boolean=boolean)
 
@@ -960,6 +960,18 @@ class QueryBuilder(Generic[T]):
     # ========================================================================
     # Scopes
     # ========================================================================
+
+    def __getattr__(self, name: str) -> Any:
+        """Resolve a model's local scopes (``scope_<name>``) as chainable builder methods.
+
+        Only reached when normal attribute lookup fails, so real builder methods always win.
+        """
+        model_class = self.__dict__.get("model_class")
+        if model_class is not None:
+            proxy = scope_proxy(model_class, name, self)
+            if proxy is not None:
+                return proxy
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def with_global_scope(self, name: str, callback: Callable[..., Any]) -> "QueryBuilder[T]":
         """Add a global scope to the query.
@@ -1567,17 +1579,17 @@ class QueryBuilder(Generic[T]):
                     if isinstance(rel_instance, (HasMany, HasOne)):
                         fk = rel_instance.foreign_key
                         lk = rel_instance.local_key
-                        subquery.where_raw(f'"{related_table}"."{fk}" = "{parent_table}"."{lk}"')
+                        subquery.where_raw(f"{self.grammar._wrap_column(f'{related_table}.{fk}')} = {self.grammar._wrap_column(f'{parent_table}.{lk}')}")
                     elif isinstance(rel_instance, BelongsTo):
                         fk = rel_instance.foreign_key
                         ok = rel_instance.owner_key
-                        subquery.where_raw(f'"{related_table}"."{ok}" = "{parent_table}"."{fk}"')
+                        subquery.where_raw(f"{self.grammar._wrap_column(f'{related_table}.{ok}')} = {self.grammar._wrap_column(f'{parent_table}.{fk}')}")
                     elif isinstance(rel_instance, BelongsToMany):
                         pivot = rel_instance.table
                         fpk = rel_instance.foreign_pivot_key
                         rpk = rel_instance.related_pivot_key
                         pk = rel_instance.parent_key
-                        subquery.where_raw(f'"{pivot}"."{fpk}" = "{parent_table}"."{pk}"')
+                        subquery.where_raw(f"{self.grammar._wrap_column(f'{pivot}.{fpk}')} = {self.grammar._wrap_column(f'{parent_table}.{pk}')}")
                         subquery._table = pivot
 
                     if callback is not None:
@@ -1747,29 +1759,9 @@ class QueryBuilder(Generic[T]):
 
         # Hydrate result if model class is set
         if self.model_class:
-            casted = self._cast_row(result)
-            known = {k: v for k, v in casted.items() if k in self.model_class.model_fields}
-
-            # Identity map: return cached instance if present
-            imap = self._identity_map
-            row_key: Any = None
-            if imap is not None:
-                pk_attr = getattr(self.model_class, "__primary_key__", "id")
-                if isinstance(pk_attr, list):
-                    row_key = {col: result.get(col) for col in pk_attr}
-                else:
-                    row_key = result.get(pk_attr)
-                cached: Optional[T] = imap.get(self.model_class, row_key)
-                if cached is not None:
-                    return cached
-
-            model = self.model_class(**known)
-            if hasattr(model, "_exists"):
-                model._exists = True
-            if hasattr(model, "_original"):
-                model._original = result.copy()
-            if imap is not None and row_key is not None:
-                imap.register(self.model_class, row_key, model)
+            model, cached = self._hydrate_row(result)
+            if cached:
+                return model
             if hasattr(model, "_fire_event"):
                 try:
                     import asyncio
@@ -2504,6 +2496,71 @@ class QueryBuilder(Generic[T]):
                     out[key] = custom.process_result_value(out[key])
         return out
 
+    def _selects_all_columns(self) -> bool:
+        """True when the query selects every column (no select list, or ``*`` / ``table.*``)."""
+        if not self._selects:
+            return True
+        for col in self._selects:
+            text = col.sql if isinstance(col, RawExpression) else col if isinstance(col, str) else None
+            if isinstance(text, str) and (text.strip() == "*" or text.strip().endswith(".*")):
+                return True
+        return False
+
+    def _hydrate_row(self, result: Dict[str, Any]) -> Tuple[T, bool]:
+        """Hydrate one raw row into a model. Shared by ``first()`` and ``get()``.
+
+        A full row is validated by the model's constructor. A partial row (an
+        explicit ``select(...)`` that leaves model fields out) validates only the
+        columns it loaded: every other field is left *unset*, so reading it
+        raises ``AttributeError`` instead of returning a fabricated default, and
+        it is never serialised or written back by ``save()``. Columns the model
+        doesn't declare (aliases, aggregates) are kept as plain attributes.
+
+        Returns:
+            ``(model, from_identity_map)``
+        """
+        assert self.model_class is not None
+        cls = self.model_class
+        fields = cls.model_fields
+        casted = self._cast_row(result)
+        known = {k: v for k, v in casted.items() if k in fields}
+        extras = {k: v for k, v in result.items() if k not in fields}
+
+        imap = self._identity_map
+        row_key: Any = None
+        if imap is not None:
+            pk_attr = getattr(cls, "__primary_key__", "id")
+            if isinstance(pk_attr, list):
+                row_key = {col: result.get(col) for col in pk_attr}
+            else:
+                row_key = result.get(pk_attr)
+            cached: Optional[T] = imap.get(cls, row_key)
+            if cached is not None:
+                return cached, True
+
+        missing = [name for name in fields if name not in known]
+        partial = bool(missing) and (
+            not self._selects_all_columns() or any(fields[name].is_required() for name in missing)
+        )
+        if partial:
+            model = cls.model_construct(_fields_set=set(known))
+            for name in missing:
+                model.__dict__.pop(name, None)
+            for name, value in known.items():
+                # Same coercion/validation as a full row, one loaded column at a time.
+                cls.__pydantic_validator__.validate_assignment(model, name, value)
+        else:
+            model = cls(**known)
+        if hasattr(model, "_exists"):
+            model._exists = True
+        if hasattr(model, "_original"):
+            model._original = result.copy()
+        for key, val in extras.items():
+            object.__setattr__(model, key, val)
+        if imap is not None and row_key is not None:
+            imap.register(cls, row_key, model)
+        return model, False
+
     def _hydrate_models(self, results: List[Dict[str, Any]]) -> "Collection[T]":
         """Hydrate raw results into model instances.
 
@@ -2520,39 +2577,8 @@ class QueryBuilder(Generic[T]):
             return raw_collection
 
         import asyncio
-        model_field_names = set(self.model_class.model_fields.keys())
-        pk_attr = getattr(self.model_class, "__primary_key__", "id")
-        models = []
-        for result in results:
-            known = {k: v for k, v in result.items() if k in model_field_names}
-            extras = {k: v for k, v in result.items() if k not in model_field_names}
 
-            # Identity map lookup before construction
-            imap = self._identity_map
-            cached_model = None
-            row_key: Any = None
-            if imap is not None:
-                if isinstance(pk_attr, list):
-                    row_key = {col: result.get(col) for col in pk_attr}
-                else:
-                    row_key = result.get(pk_attr)
-                cached_model = imap.get(self.model_class, row_key)
-
-            if cached_model is not None:
-                model = cached_model
-            else:
-                casted_known = self._cast_row(known)
-                model = self.model_class(**casted_known)
-                if hasattr(model, "_exists"):
-                    model._exists = True
-                if hasattr(model, "_original"):
-                    model._original = result.copy()
-                for key, val in extras.items():
-                    object.__setattr__(model, key, val)
-                if imap is not None and row_key is not None:
-                    imap.register(self.model_class, row_key, model)
-
-            models.append(model)
+        models = [self._hydrate_row(result)[0] for result in results]
 
         # Fire retrieved events (best-effort, non-blocking)
         for model in models:

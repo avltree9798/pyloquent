@@ -1,6 +1,7 @@
 """Base grammar class for SQL compilation."""
 
 from abc import ABC
+from pyloquent.exceptions import QueryException
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -36,6 +37,15 @@ class Grammar(ABC):
         "is null",
         "is not null",
     ]
+
+    # Every operator the grammar will emit (lower-case, single-spaced). Anything
+    # else is rejected: operators are interpolated into SQL, never bound.
+    ALLOWED_OPERATORS = frozenset(OPERATORS) | {
+        "<=>", "like binary", "not ilike", "&", "|", "^", "<<", ">>", "&~", "is", "is not",
+        "rlike", "not rlike", "regexp", "not regexp", "~", "~*", "!~", "!~*", "similar to",
+        "not similar to", "~~*", "!~~*", "not =", "not <>", "not !=", "not <", "not >",
+        "not <=", "not >=", "not in", "not between", "not is",
+    }
 
     # Components in the order they should be compiled
     SELECT_COMPONENTS = [
@@ -400,7 +410,7 @@ class Grammar(ABC):
                 alias = self._wrap_table(join.alias)
                 join_type = join.type.upper()
                 sql_parts.append(
-                    f"{join_type} JOIN ({sub_sql}) AS {alias} ON {first} {join.operator} {second}"
+                    f"{join_type} JOIN ({sub_sql}) AS {alias} ON {first} {self._compile_operator(join.operator)} {second}"
                 )
                 continue
 
@@ -415,7 +425,7 @@ class Grammar(ABC):
             for i, condition in enumerate(join.conditions):
                 first = self._wrap_column(condition.first)
                 second = self._wrap_column(condition.second)
-                operator = condition.operator
+                operator = self._compile_operator(condition.operator)
                 boolean = "AND" if condition.boolean == "and" else "OR"
                 prefix = f" {boolean} " if i > 0 else ""
                 condition_parts.append(f"{prefix}{first} {operator} {second}")
@@ -446,6 +456,11 @@ class Grammar(ABC):
         Returns:
             The operator to emit for this dialect.
         """
+        if not isinstance(operator, str) or " ".join(operator.lower().split()) not in self.ALLOWED_OPERATORS \
+                or operator.strip() != " ".join(operator.split()):
+            # Operators are interpolated into SQL, so only known ones are accepted.
+            raise QueryException(f"Invalid operator: {operator!r}")
+        operator = operator.strip()
         if not self.supports_ilike():
             low = operator.lower()
             if low == "ilike":
@@ -719,9 +734,9 @@ class Grammar(ABC):
             Wrapped column name
         """
         if "." in column and column != "*":
-            # Handle table.column format
+            # Handle table.column format; a trailing ``*`` (``table.*``) is not an identifier.
             parts = column.split(".")
-            return ".".join(self._wrap_value(part) for part in parts)
+            return ".".join(part if (part == "*" and i == len(parts) - 1) else self._wrap_value(part) for i, part in enumerate(parts))
         if column == "*":
             return column
         return self._wrap_value(column)
@@ -737,7 +752,7 @@ class Grammar(ABC):
         """
         # Base implementation uses double quotes (ANSI SQL)
         # Override in driver-specific grammars
-        return f'"{value}"'  # pragma: no cover
+        return '"' + value.replace('"', '""') + '"'  # pragma: no cover
 
     def _parameter(self, value: Any) -> str:
         """Get the parameter placeholder for a value.
