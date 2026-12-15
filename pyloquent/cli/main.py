@@ -128,6 +128,19 @@ def create_parser() -> argparse.ArgumentParser:
     )
     migrate_diff.add_argument("--config", help="Path to database configuration file")
 
+    # hoshiko:migrations command
+    hoshiko_migrations = subparsers.add_parser(
+        "hoshiko:migrations",
+        help="Compile migrations into Hoshiko's ordered SQL migration files",
+    )
+    hoshiko_migrations.add_argument(
+        "--path", "-p", default="migrations", help="Migrations directory path"
+    )
+    hoshiko_migrations.add_argument(
+        "--output", "-o", required=True,
+        help="Output directory (the `migrations` path of a [databases] binding in worker.toml)",
+    )
+
     return parser
 
 
@@ -210,6 +223,17 @@ async def run_command(args: argparse.Namespace) -> int:
                 config_path=args.config,
             )
             await cmd.handle(name=args.name, model=args.model)
+
+        elif command == "hoshiko:migrations":
+            from pathlib import Path as _Path
+
+            from pyloquent.hoshiko import _compile
+
+            written = await _compile(_Path(args.path), _Path(args.output))
+            for path in written:
+                print(f"Compiled {path}")
+            if not written:
+                print("Nothing to compile: the Hoshiko migrations are up to date.")
 
         else:
             print(f"Unknown command: {command}")

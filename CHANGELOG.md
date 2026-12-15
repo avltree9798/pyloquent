@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Native Hoshiko support** (`pyloquent.hoshiko`). Hoshiko runs Cloudflare-style Python workers on native CPython.
+  - The `hoshiko` driver (`{"driver": "hoshiko", "binding": "DB"}`) connects to a shared database binding, resolved
+    from `hoshiko.get_env()` when the connection opens. Transactions are sent as one atomic batch, as with D1.
+  - `manager_from_env()` builds a manager with one connection per database binding.
+  - `object_manager(ctx)` (driver `hoshiko_object`) runs models over a Durable Object's `ctx.sql`; nested
+    `transaction()` blocks are savepoints inside the invocation's transaction.
+  - `compile_migrations()` and `pyloquent hoshiko:migrations` compile migration classes into Hoshiko's ordered,
+    checksummed SQL migration files.
+
 ## [0.6.0] - 2026-12-12
 
 ### Security

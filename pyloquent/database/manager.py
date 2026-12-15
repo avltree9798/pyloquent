@@ -131,6 +131,14 @@ class ConnectionManager:
                     "(pass the env.DB binding object)"
                 )
             return D1BindingConnection(binding, config)
+        elif driver == "hoshiko":
+            from pyloquent.hoshiko import HoshikoConnection
+
+            return HoshikoConnection(config)
+        elif driver == "hoshiko_object":
+            from pyloquent.hoshiko import HoshikoObjectConnection
+
+            return HoshikoObjectConnection(config)
         else:
             raise PyloquentException(f"Unsupported database driver: {driver}")
 

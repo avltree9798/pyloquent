@@ -107,6 +107,18 @@ if TYPE_CHECKING:  # pragma: no cover
 # JS proxy → Python conversion helpers
 # ---------------------------------------------------------------------------
 
+def _is_insert(sql: str) -> bool:
+    """Return whether *sql* is an INSERT statement.
+
+    Args:
+        sql: SQL text.
+
+    Returns:
+        ``True`` for ``INSERT`` (including ``INSERT OR ...``).
+    """
+    return sql.lstrip().upper().startswith("INSERT")
+
+
 def _to_python(obj: Any) -> Any:
     """Recursively convert a JS proxy object to a plain Python value.
 
@@ -315,6 +327,11 @@ class D1BindingConnection(Connection):
             raw = await _await_js(stmt.run())
             result = _to_python(raw)
             meta = result.get("meta", {}) if isinstance(result, dict) else {}
+            # Match the SQLite driver: INSERT returns the new row ID (the query
+            # builder's insert_get_id() relies on it), other statements the
+            # affected-row count.
+            if _is_insert(sql):
+                return meta.get("last_row_id") or meta.get("lastRowId")
             return meta.get("changes", 0)
         except QueryException:
             raise

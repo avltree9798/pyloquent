@@ -608,6 +608,44 @@ row  = await stmt.first()   # dict or None
 rows = await stmt.all()     # list of dicts
 ```
 
+### Hoshiko (native CPython workers)
+
+[Hoshiko](https://github.com/avltree9798/hoshiko) runs Cloudflare-style Python workers on native CPython, with
+shared SQLite databases and SQLite-backed Durable Objects. Pyloquent supports it natively.
+
+```toml
+# worker.toml
+[databases.DB]
+database_id = "app-v1"
+migrations = "database/hoshiko"
+```
+
+```python
+from pyloquent import ConnectionManager, set_manager, use_manager
+from pyloquent.hoshiko import manager_from_env, object_manager
+from hoshiko import DurableObject, Response
+
+# Shared databases: one connection per binding, resolved from hoshiko.get_env().
+set_manager(manager_from_env())          # or {"driver": "hoshiko", "binding": "DB"}
+
+async def fetch(request, env):
+    return Response.json((await User.where("active", True).get()).to_dict_list())
+
+# Durable Objects: models over self.ctx.sql; transaction() becomes a savepoint.
+class Cart(DurableObject):
+    async def fetch(self, request):
+        with use_manager(object_manager(self.ctx)):
+            await Item.create({"sku": "a1"})
+            return Response.json({"items": await Item.query.count()})
+```
+
+Hoshiko applies checksummed `NNNN_name.sql` migrations when it activates a deployment. Compile Pyloquent
+migrations into them (existing files keep their numbers and must not change):
+
+```bash
+pyloquent hoshiko:migrations --path database/migrations --output database/hoshiko
+```
+
 ### FastAPI Integration
 
 ```python
@@ -647,6 +685,8 @@ async def get_user(id: int):
 | MySQL | `aiomysql` | ✅ Ready |
 | Cloudflare D1 (HTTP) | `httpx` + REST API | ✅ Ready |
 | Cloudflare D1 (Binding) | Native Worker binding (`env.DB`) | ✅ Ready *(0.3.0)* |
+| Hoshiko shared database | `hoshiko` driver (`{"driver": "hoshiko", "binding": "DB"}`) | ✅ Ready |
+| Hoshiko Durable Object SQL | `object_manager(self.ctx)` / `hoshiko_object` driver | ✅ Ready |
 
 ## CLI Commands
 
@@ -660,6 +700,7 @@ pyloquent migrate:rollback
 pyloquent migrate:status
 pyloquent migrate:fresh
 pyloquent migrate:diff update_users_table --model app.models.User     # diff model vs live DB
+pyloquent hoshiko:migrations --output database/hoshiko                  # compile to Hoshiko SQL migrations
 ```
 
 Migrations support full table alteration (`Schema.table(...)`): add/drop/rename
