@@ -7,16 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 
-- **Native Hoshiko support** (`pyloquent.hoshiko`). Hoshiko runs Cloudflare-style Python workers on native CPython.
-  - The `hoshiko` driver (`{"driver": "hoshiko", "binding": "DB"}`) connects to a shared database binding, resolved
-    from `hoshiko.get_env()` when the connection opens. Transactions are sent as one atomic batch, as with D1.
-  - `manager_from_env()` builds a manager with one connection per database binding.
-  - `object_manager(ctx)` (driver `hoshiko_object`) runs models over a Durable Object's `ctx.sql`; nested
+- **Native Hoshiko support** (`pyloquent.hoshiko`). [Hoshiko](https://github.com/avltree9798/hoshiko) runs Cloudflare
+  Workers-style Python applications on native CPython.
+  - The `hoshiko` driver (`{"driver": "hoshiko", "binding": "DB"}`) works with a shared database binding through its
+    D1-compatible API. The binding is looked up in `hoshiko.get_env()` on the first query, so opening the connection
+    outside a Hoshiko process (a console command, for example) does not fail. Transactions are sent as one atomic batch,
+    as with D1.
+  - `manager_from_env()` builds a manager with one connection per database binding (`DB` is the default).
+  - `object_manager(ctx)` (driver `hoshiko_object`) runs models on a Durable Object's own database (`ctx.sql`); nested
     `transaction()` blocks are savepoints inside the invocation's transaction.
-  - `compile_migrations()` and `pyloquent hoshiko:migrations` compile migration classes into Hoshiko's ordered,
-    checksummed SQL migration files.
+  - `compile_migrations()` and `pyloquent hoshiko:migrations` compile migration classes into the numbered SQL files
+    Hoshiko applies when a deployment activates. Compiled files keep their numbers and are never rewritten.
+
+### Fixed
+
+- **`Model.create()` on Cloudflare D1 set the primary key to 1 for every row.** The D1 binding driver's `execute()`
+  returned the affected-row count for `INSERT`, which the query builder uses as the new row ID. It now returns the new
+  row ID, as the SQLite driver does.
 
 ## [0.6.0] - 2026-12-12
 
