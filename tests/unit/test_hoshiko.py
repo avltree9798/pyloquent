@@ -153,8 +153,30 @@ def test_hoshiko_driver_missing_binding(monkeypatch):
     monkeypatch.setattr(hoshiko_support, "_hoshiko_env", lambda: FakeEnv())
     manager = ConnectionManager()
     manager.add_connection("default", {"driver": "hoshiko", "binding": "DB"}, default=True)
+
+    async def go():
+        await manager.connect()  # the binding is looked up by the first query
+        await manager.connection().fetch_all("SELECT 1")
+
     with pytest.raises(Exception, match="no database binding named 'DB'"):
-        run(manager.connect())
+        run(go())
+
+
+def test_hoshiko_driver_outside_a_hoshiko_process(monkeypatch):
+    def outside():
+        raise RuntimeError("hoshiko.get_env() is only available inside a Hoshiko worker or executor")
+
+    monkeypatch.setattr(hoshiko_support, "_hoshiko_env", outside)
+    manager = ConnectionManager()
+    manager.add_connection("default", {"driver": "hoshiko", "binding": "DB"}, default=True)
+
+    async def go():
+        await manager.connect()  # console commands open every connection: this must not fail
+        assert manager.connection().is_connected()
+        await manager.connection().execute("DELETE FROM t")
+
+    with pytest.raises(Exception, match="only available inside Hoshiko"):
+        run(go())
 
 
 def test_manager_from_env_prefers_db():

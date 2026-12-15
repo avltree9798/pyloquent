@@ -62,8 +62,8 @@ __all__ = [
 def _hoshiko_env() -> Any:
     try:
         from hoshiko import get_env
-    except ImportError as exc:  # pragma: no cover - depends on the environment
-        raise PyloquentException(
+    except ImportError as exc:
+        raise QueryException(
             "the hoshiko driver needs the hoshiko package (run the app with `hoshiko dev` or `hoshiko serve`)"
         ) from exc
     return get_env()
@@ -111,20 +111,45 @@ class HoshikoConnection(D1BindingConnection):
         binding = config.get("binding")
         if binding is None:
             raise PyloquentException("the hoshiko driver needs a 'binding' (the database binding's name)")
+        self._binding_name: Optional[str] = binding if isinstance(binding, str) else None
         super().__init__(None if isinstance(binding, str) else binding, {**config, "driver": "hoshiko"})
-        self._binding_name = binding if isinstance(binding, str) else None
+
+    @property  # type: ignore[override,unused-ignore]
+    def _binding(self) -> Any:
+        """The database binding, looked up by name on first use.
+
+        The lookup waits for the first query so that code which opens every
+        configured connection outside a Hoshiko process (a console command,
+        for example) works as long as it does not query this database.
+        """
+        resolved = self.__dict__.get("_resolved_binding")
+        if resolved is None and self._connected and self.__dict__.get("_binding_name"):
+            name = self.__dict__["_binding_name"]
+            try:
+                env = _hoshiko_env()
+            except RuntimeError as exc:
+                raise QueryException(f"the {name!r} database is only available inside Hoshiko: {exc}") from exc
+            resolved = getattr(env, name, None)
+            if resolved is None:
+                raise QueryException(f"worker.toml declares no database binding named {name!r}")
+            self.__dict__["_resolved_binding"] = resolved
+        return resolved
+
+    @_binding.setter
+    def _binding(self, value: Any) -> None:
+        self.__dict__["_resolved_binding"] = value
 
     async def connect(self) -> None:
-        """Resolve the binding from the Hoshiko environment."""
-        if self._binding is None and self._binding_name:
-            env = _hoshiko_env()
-            binding = getattr(env, self._binding_name, None)
-            if binding is None:
-                raise QueryException(
-                    f"worker.toml declares no database binding named {self._binding_name!r}"
-                )
-            self._binding = binding
-        await super().connect()
+        """Mark the connection ready; the binding is resolved by the first query."""
+        self._connected = True
+
+    def is_connected(self) -> bool:
+        """Return whether the connection has been opened.
+
+        Returns:
+            Connection status.
+        """
+        return self._connected
 
 
 def manager_from_env(env: Any = None, default: Optional[str] = None) -> "ConnectionManager":
