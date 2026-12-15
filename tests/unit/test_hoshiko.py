@@ -242,3 +242,112 @@ def test_compile_migrations(tmp_path):
     (src / "2024_01_01_000000_create_products.py").write_text(MIGRATION_1.replace('"title"', '"name"'))
     with pytest.raises(PyloquentException, match="cannot change"):
         compile_migrations(src, out)
+
+
+# --------------------------------------------------------------------------- edges
+
+
+def test_hoshiko_env_comes_from_the_hoshiko_package(monkeypatch):
+    import sys
+    import types
+
+    env = FakeEnv(DB=FakeDatabase(), GREETING="hi")
+    module = types.ModuleType("hoshiko")
+    module.get_env = lambda: env
+    monkeypatch.setitem(sys.modules, "hoshiko", module)
+    assert hoshiko_support._hoshiko_env() is env
+    assert list(hoshiko_support.database_bindings()) == ["DB"]
+
+    monkeypatch.setitem(sys.modules, "hoshiko", None)  # not installed
+    with pytest.raises(PyloquentException, match="needs the hoshiko package"):
+        hoshiko_support._hoshiko_env()
+
+
+def test_hoshiko_driver_config_errors_and_binding_objects():
+    with pytest.raises(PyloquentException, match="needs a 'binding'"):
+        hoshiko_support.HoshikoConnection({})
+    with pytest.raises(PyloquentException, match="no database binding named 'X'"):
+        manager_from_env(FakeEnv(DB=FakeDatabase()), default="X")
+    only = manager_from_env(FakeEnv(MAIN=FakeDatabase()))
+    assert only._default == "MAIN"
+
+    async def go():
+        conn = hoshiko_support.HoshikoConnection({"binding": FakeDatabase()})
+        await conn.connect()  # a binding object needs no lookup
+        assert conn.is_connected()
+        await conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        assert await conn.execute("INSERT INTO t (v) VALUES (?)", ["a"]) == 1
+        assert await conn.execute("INSERT INTO t (v) VALUES (?)", ["b"]) == 2
+        assert await conn.execute("UPDATE t SET v = 'c'") == 2
+
+    run(go())
+
+
+def test_object_connection_edges():
+    with pytest.raises(PyloquentException, match="needs 'ctx'"):
+        hoshiko_support.HoshikoObjectConnection({})
+
+    ctx = FakeCtx()
+    manager = ConnectionManager()
+    manager.add_connection("obj", {"driver": "hoshiko_object", "ctx": ctx}, default=True)
+
+    async def go():
+        await manager.connect("obj")
+        conn = manager.connection("obj")
+        assert isinstance(conn, hoshiko_support.HoshikoObjectConnection)
+        assert conn.get_grammar() is conn.grammar
+        await conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        assert await conn.execute("INSERT INTO t (v) VALUES (?)", ["a"]) == 1
+        assert await conn.execute("UPDATE t SET v = ?", ["b"]) == 1
+        assert await conn.fetch_one("SELECT v FROM t") == {"v": "b"}
+        assert await conn.fetch_one("SELECT v FROM t WHERE id = 99") is None
+        with pytest.raises(Exception, match="query failed"):
+            await conn.execute("SELECT * FROM missing")
+        with pytest.raises(Exception, match="no open transaction"):
+            await conn.commit()
+
+        await conn.begin_transaction()
+        await conn.begin_transaction()
+        await conn.execute("INSERT INTO t (v) VALUES ('inner')")
+        await conn.rollback()  # only the inner savepoint
+        assert conn.in_transaction()
+        await conn.execute("INSERT INTO t (v) VALUES ('outer')")
+        await conn.commit()
+        assert not conn.in_transaction()
+        assert [r["v"] for r in await conn.fetch_all("SELECT v FROM t ORDER BY id")] == ["b", "outer"]
+        await conn.disconnect()
+        assert not conn.is_connected()
+
+    run(go())
+
+
+def test_recording_connection_edges():
+    recorder = hoshiko_support._RecordingConnection()
+
+    async def go():
+        await recorder.connect()
+        assert recorder.get_grammar() is recorder.grammar
+        await recorder.begin_transaction()
+        await recorder.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        assert await recorder.execute("INSERT INTO t (v) VALUES (?)", ["x"]) == 1
+        await recorder.commit()
+        assert await recorder.fetch_one("SELECT v FROM t") == {"v": "x"}
+        assert await recorder.fetch_one("SELECT v FROM t WHERE id = 2") is None
+        with pytest.raises(PyloquentException, match="cannot inline"):
+            await recorder.execute("SELECT ?, ?", [1])
+        with pytest.raises(PyloquentException, match="rolled back"):
+            await recorder.rollback()
+        await recorder.disconnect()
+
+    run(go())
+    assert recorder.recorded[-1] == "INSERT INTO t (v) VALUES ('x');"
+
+
+def test_compile_skips_files_without_a_migration(tmp_path):
+    src, out = tmp_path / "migrations", tmp_path / "hoshiko"
+    src.mkdir()
+    out.mkdir()
+    (out / "notes.sql").write_text("-- not a numbered migration\n")
+    (src / "2024_01_01_000000_helpers.py").write_text("VALUE = 1\n")
+    (src / "2024_01_02_000000_create_products.py").write_text(MIGRATION_1)
+    assert [p.name for p in compile_migrations(src, out)] == ["0001_2024_01_02_000000_create_products.sql"]
